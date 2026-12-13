@@ -1,0 +1,248 @@
+import { createHash, createHmac } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Minimal AWS SigV4 signer.
+ *
+ * Deliberately dependency free: the alternative is pulling the whole AWS SDK
+ * into the Next.js bundle for one API call. It resolves credentials the same way
+ * in both places the app runs —
+ *
+ *   - on Amplify SSR / Lambda, the execution role's credentials are already in
+ *     the environment as AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY / AWS_SESSION_TOKEN;
+ *   - in local development, the CLI profile named by AWS_PROFILE (or MEDDELIBA_PROFILE)
+ *     is read from ~/.aws/credentials.
+ */
+
+export interface AwsCredentials {
+  accessKeyId: string;
+  secretAccessKey: string;
+  sessionToken?: string;
+}
+
+interface CachedCreds {
+  creds: AwsCredentials;
+  expiresAt: number;
+}
+
+let cache: CachedCreds | null = null;
+const CACHE_MS = 5 * 60_000;
+
+function profileName(): string {
+  return process.env.MEDDELIBA_AWS_PROFILE ?? process.env.AWS_PROFILE ?? "meddeliba";
+}
+
+interface IniSection {
+  [key: string]: string;
+}
+
+/** Reads one profile from an INI-style AWS file without a parser dependency. */
+function readIniProfile(path: string, profile: string): IniSection | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+
+  const wanted = new Set([profile, `profile ${profile}`]);
+  let current: string | null = null;
+  const section: IniSection = {};
+  let found = false;
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue;
+
+    const header = trimmed.match(/^\[(.+)]$/);
+    if (header) {
+      current = header[1].trim();
+      if (wanted.has(current)) found = true;
+      continue;
+    }
+
+    if (!found || current === null) continue;
+    if (!wanted.has(current)) continue;
+
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    section[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+
+  return found ? section : null;
+}
+
+export function resolveCredentials(): AwsCredentials | null {
+  if (cache && cache.expiresAt > Date.now()) return cache.creds;
+
+  const envKey = process.env.AWS_ACCESS_KEY_ID;
+  const envSecret = process.env.AWS_SECRET_ACCESS_KEY;
+  if (envKey && envSecret) {
+    const creds: AwsCredentials = {
+      accessKeyId: envKey,
+      secretAccessKey: envSecret,
+      sessionToken: process.env.AWS_SESSION_TOKEN,
+    };
+    cache = { creds, expiresAt: Date.now() + CACHE_MS };
+    return creds;
+  }
+
+  for (const file of ["credentials", "config"]) {
+    const section = readIniProfile(join(homedir(), ".aws", file), profileName());
+    if (!section) continue;
+    const accessKeyId = section.aws_access_key_id;
+    const secretAccessKey = section.aws_secret_access_key;
+    if (!accessKeyId || !secretAccessKey) continue;
+    const creds: AwsCredentials = {
+      accessKeyId,
+      secretAccessKey,
+      sessionToken: section.aws_session_token,
+    };
+    cache = { creds, expiresAt: Date.now() + CACHE_MS };
+    return creds;
+  }
+
+  return null;
+}
+
+function sha256Hex(data: string): string {
+  return createHash("sha256").update(data, "utf8").digest("hex");
+}
+
+function hmac(key: Buffer | string, data: string): Buffer {
+  return createHmac("sha256", key).update(data, "utf8").digest();
+}
+
+/** RFC 3986 encoding, which SigV4 requires and encodeURIComponent mostly matches. */
+function uriEncode(value: string): string {
+  return encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+export interface SignedRequest {
+  headers: Record<string, string>;
+  body: string;
+}
+
+/**
+ * Signs a JSON request. Only what this app needs: POST, no query string, JSON
+ * body, host + content-type + date headers.
+ */
+export function signJsonRequest(params: {
+  service: string;
+  region: string;
+  host: string;
+  path: string;
+  body: string;
+  credentials: AwsCredentials;
+}): SignedRequest {
+  const { service, region, host, path, body, credentials } = params;
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+
+  const payloadHash = sha256Hex(body);
+
+  const headers: Record<string, string> = {
+    host,
+    "content-type": "application/json",
+    "x-amz-date": amzDate,
+    "x-amz-content-sha256": payloadHash,
+  };
+  if (credentials.sessionToken) {
+    headers["x-amz-security-token"] = credentials.sessionToken;
+  }
+
+  const sortedKeys = Object.keys(headers).sort();
+  const canonicalHeaders = sortedKeys
+    .map((k) => `${k}:${headers[k].trim()}\n`)
+    .join("");
+  const signedHeaders = sortedKeys.join(";");
+
+  // The path is already percent-encoded by the caller where needed.
+  const canonicalUri = path
+    .split("/")
+    .map((segment) => uriEncode(decodeURIComponent(segment)))
+    .join("/");
+
+  const canonicalRequest = [
+    "POST",
+    canonicalUri || "/",
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    scope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = hmac(`AWS4${credentials.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+
+  headers.authorization =
+    `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  return { headers, body };
+}
+
+/** Signed JSON POST, with the AWS error message surfaced rather than swallowed. */
+export async function signedJsonPost(params: {
+  service: string;
+  region: string;
+  url: string;
+  path: string;
+  payload: unknown;
+}): Promise<unknown> {
+  const credentials = resolveCredentials();
+  if (!credentials) {
+    throw new Error(
+      "No AWS credentials found. Set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, or run `aws login` for the configured profile.",
+    );
+  }
+
+  const body = JSON.stringify(params.payload);
+  const host = new URL(params.url).host;
+  const signed = signJsonRequest({
+    service: params.service,
+    region: params.region,
+    host,
+    path: params.path,
+    body,
+    credentials,
+  });
+
+  const response = await fetch(params.url, {
+    method: "POST",
+    headers: signed.headers,
+    body: signed.body,
+  });
+
+  const text = await response.text();
+  if (!response.ok) {
+    let message = text;
+    try {
+      const parsed = JSON.parse(text) as { message?: string; Message?: string };
+      message = parsed.message ?? parsed.Message ?? text;
+    } catch {
+      /* keep raw text */
+    }
+    throw new Error(`AWS ${params.service} ${response.status}: ${message}`);
+  }
+
+  return text ? JSON.parse(text) : {};
+}

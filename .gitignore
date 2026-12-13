@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+build/
+.env
+.env.*
+!.env.example
+.secrets/
+amplify.local.json
+.amplify/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+next-env.d.ts

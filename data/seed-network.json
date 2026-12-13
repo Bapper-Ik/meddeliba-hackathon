@@ -1,0 +1,82 @@
+{
+  "note": "Seeded demo network. Six stores across Lagos mainland and island so the demo can show a spread of prices and coverage without needing real merchants online.",
+  "merchants": [
+    {
+      "slug": "yaba-health-pharmacy",
+      "name": "Yaba Health Pharmacy",
+      "area": "Yaba",
+      "city": "Lagos",
+      "address": "14 Herbert Macaulay Way, Yaba",
+      "phone": "+2348010000001",
+      "opens": "08:00",
+      "closes": "21:00",
+      "online": true,
+      "verified": true
+    },
+    {
+      "slug": "surulere-care-meds",
+      "name": "Surulere Care Meds",
+      "area": "Surulere",
+      "city": "Lagos",
+      "address": "7 Adeniran Ogunsanya, Surulere",
+      "phone": "+2348010000002",
+      "opens": "09:00",
+      "closes": "20:00",
+      "online": true,
+      "verified": true
+    },
+    {
+      "slug": "ikeja-green-cross",
+      "name": "Ikeja Green Cross",
+      "area": "Ikeja",
+      "city": "Lagos",
+      "address": "22 Allen Avenue, Ikeja",
+      "phone": "+2348010000003",
+      "opens": "08:30",
+      "closes": "22:00",
+      "online": true,
+      "verified": true
+    },
+    {
+      "slug": "lekki-family-pharmacy",
+      "name": "Lekki Family Pharmacy",
+      "area": "Lekki Phase 1",
+      "city": "Lagos",
+      "address": "3 Admiralty Way, Lekki Phase 1",
+      "phone": "+2348010000004",
+      "opens": "09:00",
+      "closes": "21:00",
+      "online": true,
+      "verified": true
+    },
+    {
+      "slug": "victoria-island-medplus",
+      "name": "Victoria Island MedPlus",
+      "area": "Victoria Island",
+      "city": "Lagos",
+      "address": "1 Adeola Odeku Street, Victoria Island",
+      "phone": "+2348010000005",
+      "opens": "08:00",
+      "closes": "20:00",
+      "online": false,
+      "verified": true
+    },
+    {
+      "slug": "ajah-community-chemist",
+      "name": "Ajah Community Chemist",
+      "area": "Ajah",
+      "city": "Lagos",
+      "address": "5 Addo Road, Ajah",
+      "phone": "+2348010000006",
+      "opens": "07:30",
+      "closes": "21:30",
+      "online": true,
+      "verified": true
+    }
+  ],
+  "couriers": [
+    { "slug": "courier-tunde", "name": "Tunde A.", "vehicle": "motorbike", "online": true },
+    { "slug": "courier-nneka", "name": "Nneka O.", "vehicle": "motorbike", "online": true },
+    { "slug": "courier-ibrahim", "name": "Ibrahim S.", "vehicle": "bicycle", "online": false }
+  ]
+}
