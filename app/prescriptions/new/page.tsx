@@ -5,8 +5,13 @@ import { extractionMode } from "@/lib/extraction";
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
 
-export default function NewPrescriptionPage() {
+export default async function NewPrescriptionPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
   const live = extractionMode() === "bedrock";
+  const { error } = await searchParams;
 
   return (
     <div className="stack">
@@ -18,6 +23,12 @@ export default function NewPrescriptionPage() {
           medDeliba reads it and takes it from here.
         </p>
       </header>
+
+      {error && (
+        <div className="notice danger">
+          <strong>That did not work.</strong> {error}
+        </div>
+      )}
 
       {!live && (
         <div className="notice">

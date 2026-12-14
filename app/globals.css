@@ -668,6 +668,12 @@ textarea:focus {
   font-size: 13px;
 }
 
+.notice.danger {
+  border-color: rgba(255, 122, 122, 0.4);
+  background: rgba(255, 122, 122, 0.08);
+  color: var(--danger);
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

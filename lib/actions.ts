@@ -21,9 +21,15 @@ import {
   SAMPLE_PRESCRIPTION,
   type ImageInput,
 } from "@/lib/extraction";
+import { putScan, scanKey } from "@/lib/s3";
 import type { OfferLine } from "@/lib/types";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+
+/** Sends the patient back to the upload screen with a readable reason. */
+function failUpload(message: string): never {
+  redirect(`/prescriptions/new?error=${encodeURIComponent(message)}`);
+}
 
 /** Naira amount typed into the merchant's price box, or null when unusable. */
 function parseNaira(raw: string | null): number | null {
@@ -52,15 +58,29 @@ export async function uploadPrescriptionAction(formData: FormData): Promise<void
 
   if (!useSample) {
     if (!(file instanceof File) || file.size === 0) {
-      throw new Error("Choose a photo of the prescription first.");
+      failUpload("Choose a photo of the prescription first.");
     }
     if (file.size > MAX_IMAGE_BYTES) {
-      throw new Error("That image is larger than 8 MB. Try a smaller photo.");
+      failUpload("That image is larger than 8 MB. Try a smaller photo.");
     }
 
     const mediaType = (file.type || "image/jpeg") as ImageInput["mediaType"];
     const bytes = Buffer.from(await file.arrayBuffer());
-    imageUrl = `data:${mediaType};base64,${bytes.toString("base64")}`;
+    const extension =
+      mediaType === "image/jpeg" ? "jpg" : mediaType.split("/")[1] || "jpg";
+
+    // The bytes go to S3: prescriptions are megabytes, and a DynamoDB item is
+    // capped at 400 KB. The merchant preview then streams the same object back.
+    try {
+      const key = scanKey(extension);
+      await putScan(key, bytes, mediaType);
+      imageUrl = `/api/scans/${key}`;
+    } catch (error) {
+      console.error("[scan] upload failed:", error);
+      failUpload(
+        "We could not store your prescription photo. Please try again in a moment.",
+      );
+    }
 
     if (extractionMode() === "bedrock") {
       try {
@@ -81,7 +101,7 @@ export async function uploadPrescriptionAction(formData: FormData): Promise<void
   }
 
   if (extraction.items.length === 0) {
-    throw new Error(
+    failUpload(
       "No medicines could be read from that image. Try a clearer, well-lit photo.",
     );
   }

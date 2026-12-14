@@ -145,8 +145,10 @@ function exportCredentialsViaCli(): AwsCredentials | null {
   }
 }
 
-function sha256Hex(data: string): string {
-  return createHash("sha256").update(data, "utf8").digest("hex");
+function sha256Hex(data: string | Buffer): string {
+  return createHash("sha256")
+    .update(typeof data === "string" ? data : data)
+    .digest("hex");
 }
 
 function hmac(key: Buffer | string, data: string): Buffer {
@@ -163,28 +165,24 @@ function uriEncode(value: string): string {
 
 export interface SignedRequest {
   headers: Record<string, string>;
-  body: string;
+  body: string | Buffer;
 }
 
-/**
- * Signs a JSON request. Only what this app needs: POST, no query string, JSON
- * body, host + content-type + date headers.
- */
-export function signJsonRequest(params: {
+/** Signs any request shape: JSON POST, S3 PUT, S3 GET. */
+export function signRequest(params: {
   service: string;
   region: string;
   host: string;
   path: string;
-  body: string;
+  method?: string;
+  body?: string | Buffer;
   credentials: AwsCredentials;
-  /** DynamoDB speaks its own JSON dialect; Bedrock uses application/json. */
   contentType?: string;
-  /** Protocol headers that must be signed, such as X-Amz-Target. */
   extraHeaders?: Record<string, string>;
-  /** DynamoDB is a POST-only JSON API; everything here is POST. */
-  target?: string;
 }): SignedRequest {
-  const { service, region, host, path, body, credentials } = params;
+  const { service, region, host, path, credentials } = params;
+  const method = params.method ?? "POST";
+  const body = params.body ?? "";
 
   const now = new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -194,10 +192,13 @@ export function signJsonRequest(params: {
 
   const headers: Record<string, string> = {
     host,
-    "content-type": params.contentType ?? "application/json",
     "x-amz-date": amzDate,
     "x-amz-content-sha256": payloadHash,
   };
+  // A GET with no body has no content type worth signing.
+  if (params.contentType || method !== "GET") {
+    headers["content-type"] = params.contentType ?? "application/json";
+  }
   for (const [key, value] of Object.entries(params.extraHeaders ?? {})) {
     headers[key.toLowerCase()] = value;
   }
@@ -218,7 +219,7 @@ export function signJsonRequest(params: {
     .join("/");
 
   const canonicalRequest = [
-    "POST",
+    method,
     canonicalUri || "/",
     "",
     canonicalHeaders,
@@ -245,6 +246,20 @@ export function signJsonRequest(params: {
     `SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
   return { headers, body };
+}
+
+/** Signs a JSON request: POST, no query string, JSON body. */
+export function signJsonRequest(params: {
+  service: string;
+  region: string;
+  host: string;
+  path: string;
+  body: string;
+  credentials: AwsCredentials;
+  contentType?: string;
+  extraHeaders?: Record<string, string>;
+}): { headers: Record<string, string>; body: string } {
+  return signRequest(params) as { headers: Record<string, string>; body: string };
 }
 
 /** Signed JSON POST, with the AWS error message surfaced rather than swallowed. */
