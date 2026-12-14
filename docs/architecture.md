@@ -52,6 +52,7 @@ Next.js 16 App Router on AWS Amplify Hosting (SSR)
 ├── /pharmacy                 online toggle, request inbox, pack queue
 └── /courier                  available packages, claim, delivery status updates
 │
+├── Amazon S3 — private prescription scans, streamed through /api/scans
 ├── Amazon DynamoDB — prescriptions, items, requests, offers, orders, events
 ├── Amazon Bedrock (Claude, eu-north-1) — vision extraction, server-side only
 └── Hand-written SigV4 (lib/aws/sigv4.ts) — no SDK in the bundle

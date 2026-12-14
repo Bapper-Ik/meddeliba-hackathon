@@ -5,6 +5,8 @@
 Built for the [Amplify Your Ideas](https://builder.aws.com/build/hackathons/f6996585-e410-3e91-911c-cffaf779e7ae/amplify-your-ideas)
 hackathon — category `#social-good`.
 
+**Live:** https://main.d1brr9zhnpxhv7.amplifyapp.com
+
 ---
 
 ## The problem
@@ -50,6 +52,7 @@ Patient / Pharmacy / Rider
 Next.js 16 (App Router)  ──►  AWS Amplify Hosting, SSR
         │
         ├── Amazon Bedrock (Claude, eu-north-1) — prescription extraction, server-side only
+        ├── Amazon S3 — the uploaded prescription scan (private; streamed via /api/scans)
         └── Amazon DynamoDB — prescriptions, requests, offers, orders, order events
 ```
 
@@ -57,6 +60,7 @@ Next.js 16 (App Router)  ──►  AWS Amplify Hosting, SSR
 |---|---|---|
 | Hosting | AWS Amplify Hosting, Next.js SSR | The hackathon requires Amplify; Next.js 16 SSR is supported |
 | Data | DynamoDB | Amplify Gen 3's managed Postgres is not available on this project (see Status) |
+| Scans | S3, private bucket | Photos are megabytes; a DynamoDB item is capped at 400 KB |
 | AI | Bedrock `claude-haiku-4-5` via EU inference profile | Vision input, available in `eu-north-1`, cheapest per page |
 | AWS access | Hand-written SigV4 in `lib/aws/sigv4.ts` | No SDK in the bundle; same credential path locally and in Lambda |
 | Payments | Simulated, behind a seam | A real gateway in a 3-minute demo is a reliability risk; Paystack drops in later |
@@ -127,7 +131,8 @@ aws dynamodb create-table \
   --billing-mode PAY_PER_REQUEST
 ```
 
-Set `MEDDELIBA_TABLE` to use a different table name. The demo network (six pharmacies, three
+Set `MEDDELIBA_TABLE` to use a different table name, and `MEDDELIBA_SCANS_BUCKET` for a different
+scan bucket. The bucket is private; `/api/scans` streams objects using the server's credentials. The demo network (six pharmacies, three
 riders) seeds itself on first request. Locally, credentials come from the environment, a static
 profile in `~/.aws/credentials`, or `aws configure export-credentials` when the profile was
 created with `aws login`.

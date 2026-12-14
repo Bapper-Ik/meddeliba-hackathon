@@ -212,11 +212,10 @@ export function signRequest(params: {
     .join("");
   const signedHeaders = sortedKeys.join(";");
 
-  // The path is already percent-encoded by the caller where needed.
-  const canonicalUri = path
-    .split("/")
-    .map((segment) => uriEncode(decodeURIComponent(segment)))
-    .join("/");
+  // The path must arrive raw, unencoded. SigV4 canonicalises by URI-encoding the
+  // raw bytes, so a caller that pre-encodes ":" to "%3A" signs a different string
+  // than AWS computes ("%253A") and every request fails with a 403.
+  const canonicalUri = path.split("/").map(uriEncode).join("/");
 
   const canonicalRequest = [
     method,

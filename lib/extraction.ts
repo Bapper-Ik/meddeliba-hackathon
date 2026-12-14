@@ -170,7 +170,9 @@ interface ConverseResponse {
  * than failing loudly.
  */
 export async function extractWithBedrock(image: ImageInput): Promise<ExtractionInput> {
-  const path = `/model/${encodeURIComponent(EXTRACTION_MODEL)}/converse`;
+  // Raw model id: the signer encodes the path for the canonical request, and a
+  // colon is legal on the wire. Pre-encoding it here double-encodes the signature.
+  const path = `/model/${EXTRACTION_MODEL}/converse`;
   const url = `https://bedrock-runtime.${EXTRACTION_REGION}.amazonaws.com${path}`;
 
   const payload = {
