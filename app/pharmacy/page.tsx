@@ -3,9 +3,17 @@ import { redirect } from "next/navigation";
 import { toggleOnlineAction } from "@/lib/actions";
 import { requirePharmacy } from "@/lib/auth/guard";
 import { inboxForMerchant, listMerchants, listOrdersForMerchant } from "@/lib/store";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonStyles } from "@/components/ui/button";
+import { Card, CardBody, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
+import { IconClock, IconMapPin, IconStore } from "@/components/ui/icons";
 
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
+
+export const metadata = { title: "Pharmacies" };
 
 export default async function PharmacyIndexPage() {
   const actor = await requirePharmacy("/pharmacy");
@@ -29,59 +37,70 @@ export default async function PharmacyIndexPage() {
     }),
   );
 
+  const online = merchants.filter((merchant) => merchant.online).length;
+
   return (
-    <div className="stack">
-      <header>
-        <p className="eyebrow">For pharmacies</p>
-        <h1>Your store</h1>
-        <p className="lede">
-          Pharmacies do not keep a stock catalogue here. Go online when you are behind the counter,
-          answer the requests that arrive, and pack the orders you win.
-        </p>
-      </header>
+    <div className="flex flex-col gap-6">
+      <PageHeader
+        eyebrow="For pharmacies"
+        title="Your network"
+        description="Pharmacies do not keep a stock catalogue here. Go online when you are behind the counter, answer the requests that arrive, and pack the orders you win."
+        actions={
+          <Badge tone="success" dot>
+            {online} of {merchants.length} online
+          </Badge>
+        }
+      />
 
-      <div className="notice">
-        <strong>Demo:</strong> pick any store below to act as its pharmacist. In production each
-        store is tied to its own account.
-      </div>
+      <Alert tone="info" title="Demo directory">
+        Pick any store below to act as its pharmacist. In production each store is tied to its own
+        staff account.
+      </Alert>
 
-      <div className="grid grid-2">
-        {cards.map(({ merchant, waiting, toPack, orderCount }) => {
-          return (
-            <article className="card" key={merchant.id}>
-              <div className="card-head">
-                <div>
-                  <h2 className="mb-0">{merchant.name}</h2>
-                  <p className="tiny muted mb-0">
-                    {merchant.address} · {merchant.opens}–{merchant.closes}
-                  </p>
-                </div>
-                <span className={`badge ${merchant.online ? "ok" : "danger"}`}>
-                  <span className="dot" />
-                  {merchant.online ? "Online" : "Offline"}
-                </span>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {cards.map(({ merchant, waiting, toPack, orderCount }) => (
+          <Card key={merchant.id}>
+            <CardHeader>
+              <div className="min-w-0">
+                <CardTitle className="truncate">{merchant.name}</CardTitle>
+                <p className="mt-1 flex items-center gap-1 text-[11.5px] text-ink-muted">
+                  <IconMapPin className="size-3.5 shrink-0" />
+                  {merchant.area} · {merchant.opens}–{merchant.closes}
+                </p>
               </div>
+              <Badge tone={merchant.online ? "success" : "neutral"} dot>
+                {merchant.online ? "Online" : "Offline"}
+              </Badge>
+            </CardHeader>
 
-              <div className="row" style={{ gap: 8 }}>
-                <span className={`badge ${waiting > 0 ? "warn" : ""}`}>{waiting} to answer</span>
-                <span className="badge">{toPack} to pack</span>
-                <span className="badge">{orderCount} orders</span>
-              </div>
+            <CardBody className="flex flex-wrap gap-2">
+              <Badge tone={waiting > 0 ? "warning" : "neutral"}>
+                <IconClock className="size-3" />
+                {waiting} to answer
+              </Badge>
+              <Badge tone={toPack > 0 ? "brand" : "neutral"}>{toPack} to pack</Badge>
+              <Badge tone="neutral">
+                <IconStore className="size-3" />
+                {orderCount} orders
+              </Badge>
+            </CardBody>
 
-              <div className="card-foot between">
-                <form action={toggleOnlineAction}>
-                  <input type="hidden" name="merchantSlug" value={merchant.slug} />
-                  <button className="button ghost small" type="submit">
-                    {merchant.online ? "Go offline" : "Go online"}
-                  </button>
-                </form>
-                <Link className="button small" href={`/pharmacy/${merchant.slug}`}>
-                  Open dashboard
-                </Link>
-              </div>
-            </article>
-          );
-        })}
+            <CardFooter>
+              <form action={toggleOnlineAction}>
+                <input type="hidden" name="merchantSlug" value={merchant.slug} />
+                <Button type="submit" variant="ghost" size="sm">
+                  {merchant.online ? "Go offline" : "Go online"}
+                </Button>
+              </form>
+              <Link
+                href={`/pharmacy/${merchant.slug}`}
+                className={buttonStyles({ variant: "secondary", size: "sm" })}
+              >
+                Open dashboard
+              </Link>
+            </CardFooter>
+          </Card>
+        ))}
       </div>
     </div>
   );

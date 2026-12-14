@@ -108,32 +108,50 @@ so a request reaching six stores costs about two round trips, not twelve.
 
 A single table with a generic key, and one access pattern per screen:
 
-| Entity            | PK              | SK                   |
-| ----------------- | --------------- | -------------------- |
-| merchant          | `MERCHANT#<id>` | `PROFILE`            |
-| prescription      | `RX#<id>`       | `META`               |
-| prescription item | `RX#<id>`       | `ITEM#<lineNo>`      |
-| request           | `REQ#<id>`      | `META`               |
-| recipient         | `REQ#<id>`      | `RCPT#<merchantId>`  |
-| offer             | `REQ#<id>`      | `OFFER#<merchantId>` |
-| order             | `ORDER#<id>`    | `META`               |
-| order item        | `ORDER#<id>`    | `ITEM#<n>`           |
-| order event       | `ORDER#<id>`    | `EVENT#<timestamp>`  |
-| merchant inbox    | `MERCHANT#<id>` | `REQ#<requestId>`    |
-| courier queue     | `COURIER#<id>`  | `ORDER#<orderId>`    |
+| Entity               | PK              | SK                   |
+| -------------------- | --------------- | -------------------- |
+| merchant             | `MERCHANT#<id>` | `PROFILE`            |
+| prescription         | `RX#<id>`       | `META`               |
+| prescription item    | `RX#<id>`       | `ITEM#<lineNo>`      |
+| request              | `REQ#<id>`      | `META`               |
+| recipient            | `REQ#<id>`      | `RCPT#<merchantId>`  |
+| offer                | `REQ#<id>`      | `OFFER#<merchantId>` |
+| order                | `ORDER#<id>`    | `META`               |
+| order item           | `ORDER#<id>`    | `ITEM#<n>`           |
+| order event          | `ORDER#<id>`    | `EVENT#<timestamp>`  |
+| merchant inbox       | `MERCHANT#<id>` | `REQ#<requestId>`    |
+| courier queue        | `COURIER#<id>`  | `ORDER#<orderId>`    |
+| scan lookup          | `SCAN#<key>`    | `META`               |
+| prescription→request | `RX#<id>`       | `REQUEST`            |
+| payment marker       | `ORDER#<id>`    | `PAYMENT`            |
+| rider claim marker   | `ORDER#<id>`    | `CLAIM`              |
 
-Every write that moves an order also writes its `EVENT` item in the same transaction, which is
-what makes the patient's timeline exact rather than reconstructed.
+Every write that moves an order also writes its `EVENT` item, which is what makes the patient's
+timeline exact rather than reconstructed. Conditional writes on the `PAYMENT` and `CLAIM`
+markers make payment and rider claims idempotent under concurrency.
 
-Access control: authorisation is enforced in the server actions, not the browser. Until Amplify
-auth is available, the demo has no login and the pharmacy and rider screens are explicitly
-labelled as demo surfaces.
+Access control: a signed, HttpOnly session cookie carries the actor's role and store/rider id.
+Every protected page and server action calls the guards in `lib/auth/guard.ts`; cross-tenant
+reads return 404 so resource ids cannot be probed. The demo identity directory stands in for
+Cognito federation — replacing it means changing the sign-in action only. Prescription scans are
+private in S3 and streamed through `/api/scans` after checking the stored patient/recipient
+relationship.
 
 ## Order lifecycle
 
-`draft → awaiting_payment → paid → packing → ready_for_pickup → assigned → picked_up →
-delivering → delivered`, with `cancelled` and `expired` branches. Every transition writes an
-`order_event`, which is what the patient timeline renders.
+`awaiting_payment → paid → packing → ready_for_pickup → assigned → picked_up → delivering →
+delivered`, with a `cancelled` branch before packing starts. The allowed next state, the role
+that may cause it and the ownership rule live in one table (`lib/domain/orders.ts`); the client
+never supplies an actor. Every transition writes an `order_event`, which is what the patient
+timeline renders.
+
+## Interface
+
+The UI is a small design system rather than page-by-page styling: Tailwind v4 tokens in
+`app/globals.css`, primitives in `components/ui/` (button, card, table, badge, alert, field,
+stat, empty state, stepper) and a role-aware shell in `app/layout.tsx`. Pharmacy, rider and
+operations screens share the same density and status vocabulary as the patient flow, because
+the handoff between them is the product.
 
 ## MVP in scope
 
@@ -154,9 +172,11 @@ push notifications, multi-city logistics, in-app chat with the store.
 - [x] Agent Toolkit installed with the Amplify skill, and the skill was loaded and used
 - [x] Whole flow verified end to end in a browser (upload → delivered)
 - [x] GitHub-ready repo with README
-- [ ] Amplify Hosting deployment (Gen 3 blocked: project quota for apps is 0)
-- [ ] Public live URL
+- [x] Amplify Hosting deployment (Gen 3 blocked by app quota; classic WEB_COMPUTE used)
+- [x] Public live URL
 - [x] DynamoDB persistence verified end to end against the live table
+- [x] Role-based access control, private scans, idempotent payment and claims
+- [x] Unit tests and CI (typecheck, lint, test, build)
 - [ ] Bedrock model access form submitted (sample mode until then)
 - [ ] Demo video, under 3 minutes
 - [ ] Article, 500+ words
