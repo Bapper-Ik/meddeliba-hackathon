@@ -118,6 +118,17 @@ npm run build
 npm start          # http://localhost:3000
 ```
 
+### What the deployment runs on
+
+| Resource | Name |
+|---|---|
+| Amplify app | `meddeliba` (`d1brr9zhnpxhv7`), branch `main`, platform `WEB_COMPUTE` |
+| SSR compute role | `meddeliba-amplify-ssr` (DynamoDB, S3 scans, Bedrock invoke) |
+| DynamoDB table | `meddeliba`, `pk`/`sk`, on-demand |
+| Scan bucket | `meddeliba-scans-847169883901`, private, 30-day expiry on `scans/` |
+
+Every resource is in `eu-north-1`, the project's assigned Region.
+
 ### The DynamoDB table
 
 The whole app stores into one table, `meddeliba`, with a generic `pk`/`sk` key and the record
@@ -129,6 +140,16 @@ aws dynamodb create-table \
   --attribute-definitions AttributeName=pk,AttributeType=S AttributeName=sk,AttributeType=S \
   --key-schema AttributeName=pk,KeyType=HASH AttributeName=sk,KeyType=RANGE \
   --billing-mode PAY_PER_REQUEST
+```
+
+### The scan bucket
+
+```bash
+aws s3api create-bucket --bucket meddeliba-scans-847169883901 \
+  --create-bucket-configuration LocationConstraint=eu-north-1
+aws s3api put-public-access-block --bucket meddeliba-scans-847169883901 \
+  --public-access-block-configuration \
+  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
 ```
 
 Set `MEDDELIBA_TABLE` to use a different table name, and `MEDDELIBA_SCANS_BUCKET` for a different
