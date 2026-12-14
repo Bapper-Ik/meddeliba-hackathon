@@ -142,7 +142,10 @@ export function parseWrittenLine(line: {
 /** "500mg" | "0.5 g" | "500 MG" all become "500 mg". */
 export function normaliseStrength(raw: string | null): string | null {
   if (!raw) return null;
-  const cleaned = raw.toLowerCase().replace(/µg|mcg/g, "ug").replace(/\s+/g, "");
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/µg|mcg/g, "ug")
+    .replace(/\s+/g, "");
   const m = cleaned.match(/^([\d.]+)(mg|g|ug|ml|iu|%)$/);
   if (!m) return cleaned || null;
   const [, numRaw, unitRaw] = m;

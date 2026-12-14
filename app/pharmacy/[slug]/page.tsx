@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { AutoRefresh } from "@/components/AutoRefresh";
+import { requirePharmacy } from "@/lib/auth/guard";
 import { advanceOrderAction, submitOfferAction, toggleOnlineAction } from "@/lib/actions";
 import { naira, orderStatusLabel, relativeTime } from "@/lib/format";
 import { suggestedUnitPrice } from "@/lib/offers";
@@ -18,6 +19,13 @@ export default async function PharmacyDashboardPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  const actor = await requirePharmacy(`/pharmacy/${slug}`);
+
+  // Staff may only open their own store; administration may inspect any.
+  if (actor.role !== "admin") {
+    if (actor.merchantSlug !== slug) redirect("/pharmacy");
+  }
+
   const merchant = await merchantBySlug(slug);
   if (!merchant) notFound();
 
@@ -80,8 +88,8 @@ export default async function PharmacyDashboardPage({
 
         {openRequests.length === 0 ? (
           <div className="empty">
-            No requests waiting. They appear here the moment a patient sends a prescription and
-            they are answered line by line.
+            No requests waiting. They appear here the moment a patient sends a prescription and they
+            are answered line by line.
           </div>
         ) : (
           openRequests.map((entry) => (
@@ -101,7 +109,6 @@ export default async function PharmacyDashboardPage({
 
               <div className="split">
                 <div className="scan" style={{ maxHeight: 360 }}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={entry.prescription.imageUrl} alt="Patient prescription" />
                 </div>
 
@@ -114,7 +121,11 @@ export default async function PharmacyDashboardPage({
                   </p>
 
                   {entry.items.map((item) => (
-                    <div className="card tight" key={item.id} style={{ background: "var(--panel-2)" }}>
+                    <div
+                      className="card tight"
+                      key={item.id}
+                      style={{ background: "var(--panel-2)" }}
+                    >
                       <input type="hidden" name="itemId" value={item.id} />
                       <div className="between">
                         <div>
@@ -230,7 +241,6 @@ export default async function PharmacyDashboardPage({
 
               <form action={advanceOrderAction}>
                 <input type="hidden" name="orderId" value={order.id} />
-                <input type="hidden" name="actor" value="merchant" />
                 <input type="hidden" name="back" value={`/pharmacy/${merchant.slug}`} />
                 <button className="button small" type="submit">
                   {order.status === "paid" ? "Start packing" : "Mark packed, call a rider"}

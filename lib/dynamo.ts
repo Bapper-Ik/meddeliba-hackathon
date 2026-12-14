@@ -1,4 +1,4 @@
-import { signedJsonPost } from "./aws/sigv4";
+import { AwsServiceError, signedJsonPost } from "./aws/sigv4";
 
 /**
  * A very small DynamoDB client.
@@ -62,13 +62,37 @@ function encode(pk: string, sk: string, type: string, data: unknown): RawItem {
   };
 }
 
-export async function putItem(
+export async function putItem(pk: string, sk: string, type: string, data: unknown): Promise<void> {
+  await call("PutItem", { TableName: TABLE, Item: encode(pk, sk, type, data) });
+}
+
+/**
+ * Writes only when nothing exists at the key yet, and reports the race.
+ * Used for one-per-order markers (payment, rider claim) where two requests can
+ * arrive at the same instant on different Lambda instances.
+ */
+export async function putItemIfAbsent(
   pk: string,
   sk: string,
   type: string,
   data: unknown,
-): Promise<void> {
-  await call("PutItem", { TableName: TABLE, Item: encode(pk, sk, type, data) });
+): Promise<boolean> {
+  try {
+    await call("PutItem", {
+      TableName: TABLE,
+      Item: encode(pk, sk, type, data),
+      ConditionExpression: "attribute_not_exists(pk)",
+    });
+    return true;
+  } catch (error) {
+    if (
+      error instanceof AwsServiceError &&
+      error.type.includes("ConditionalCheckFailedException")
+    ) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 export async function getItem<T>(pk: string, sk: string): Promise<T | null> {
@@ -81,19 +105,14 @@ export async function getItem<T>(pk: string, sk: string): Promise<T | null> {
 }
 
 /** All items under one partition key, optionally narrowed by sort-key prefix. */
-export async function queryPk<T>(
-  pk: string,
-  skPrefix?: string,
-): Promise<T[]> {
+export async function queryPk<T>(pk: string, skPrefix?: string): Promise<T[]> {
   const results: T[] = [];
   let startKey: Record<string, unknown> | undefined;
 
   do {
     const payload: Record<string, unknown> = {
       TableName: TABLE,
-      KeyConditionExpression: skPrefix
-        ? "#pk = :pk AND begins_with(#sk, :sk)"
-        : "#pk = :pk",
+      KeyConditionExpression: skPrefix ? "#pk = :pk AND begins_with(#sk, :sk)" : "#pk = :pk",
       ExpressionAttributeNames: skPrefix ? { "#pk": "pk", "#sk": "sk" } : { "#pk": "pk" },
       ExpressionAttributeValues: skPrefix
         ? { ":pk": { S: pk }, ":sk": { S: skPrefix } }
@@ -188,6 +207,7 @@ export const key = {
   courier: (id: string) => `COURIER#${id}`,
   patient: (id: string) => `PATIENT#${id}`,
   offer: (id: string) => `OFFER#${id}`,
+  scan: (objectKey: string) => `SCAN#${objectKey}`,
 };
 
 /** True when the deployment has a table configured. */

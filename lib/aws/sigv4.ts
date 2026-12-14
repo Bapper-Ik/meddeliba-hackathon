@@ -207,9 +207,7 @@ export function signRequest(params: {
   }
 
   const sortedKeys = Object.keys(headers).sort();
-  const canonicalHeaders = sortedKeys
-    .map((k) => `${k}:${headers[k].trim()}\n`)
-    .join("");
+  const canonicalHeaders = sortedKeys.map((k) => `${k}:${headers[k].trim()}\n`).join("");
   const signedHeaders = sortedKeys.join(";");
 
   // The path must arrive raw, unencoded. SigV4 canonicalises by URI-encoding the
@@ -227,12 +225,7 @@ export function signRequest(params: {
   ].join("\n");
 
   const scope = `${dateStamp}/${region}/${service}/aws4_request`;
-  const stringToSign = [
-    "AWS4-HMAC-SHA256",
-    amzDate,
-    scope,
-    sha256Hex(canonicalRequest),
-  ].join("\n");
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
 
   const kDate = hmac(`AWS4${credentials.secretAccessKey}`, dateStamp);
   const kRegion = hmac(kDate, region);
@@ -259,6 +252,19 @@ export function signJsonRequest(params: {
   extraHeaders?: Record<string, string>;
 }): { headers: Record<string, string>; body: string } {
   return signRequest(params) as { headers: Record<string, string>; body: string };
+}
+
+/** A service-side refusal with enough structure for callers to react to it. */
+export class AwsServiceError extends Error {
+  constructor(
+    readonly service: string,
+    readonly status: number,
+    readonly type: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AwsServiceError";
+  }
 }
 
 /** Signed JSON POST, with the AWS error message surfaced rather than swallowed. */
@@ -300,13 +306,19 @@ export async function signedJsonPost(params: {
   const text = await response.text();
   if (!response.ok) {
     let message = text;
+    let type = "";
     try {
-      const parsed = JSON.parse(text) as { message?: string; Message?: string };
+      const parsed = JSON.parse(text) as {
+        message?: string;
+        Message?: string;
+        __type?: string;
+      };
       message = parsed.message ?? parsed.Message ?? text;
+      type = (parsed.__type ?? "").split("#").pop() ?? "";
     } catch {
       /* keep raw text */
     }
-    throw new Error(`AWS ${params.service} ${response.status}: ${message}`);
+    throw new AwsServiceError(params.service, response.status, type, message);
   }
 
   return text ? JSON.parse(text) : {};

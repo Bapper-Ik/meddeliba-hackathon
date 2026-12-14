@@ -7,6 +7,10 @@ hackathon — category `#social-good`.
 
 **Live:** https://main.d1brr9zhnpxhv7.amplifyapp.com
 
+**Reviewer access code:** `meddeliba-2027` — sign in at
+https://main.d1brr9zhnpxhv7.amplifyapp.com/sign-in and pick an identity. There is one patient,
+six pharmacy staff accounts and three riders, because every screen is scoped to a role.
+
 ---
 
 ## The problem
@@ -35,8 +39,8 @@ pay.
 1. **Patient uploads a photo of the prescription.** That is their only input at the start.
 2. **AI reads it.** A vision model extracts each drug, strength, form and quantity. Lines it is
    unsure about are flagged for the patient to correct before anything is sent.
-3. **Nearby online pharmacies are asked.** Each store receives the extracted list *and the
-   original scan*, so the pharmacist dispenses against the prescription rather than the model.
+3. **Nearby online pharmacies are asked.** Each store receives the extracted list _and the
+   original scan_, so the pharmacist dispenses against the prescription rather than the model.
    Stores answer line by line: have it, quantity, price — or not.
 4. **The patient compares.** One table shows store × coverage × basket total. Nobody has to
    guess who is cheapest or who can actually fill the whole course.
@@ -56,14 +60,15 @@ Next.js 16 (App Router)  ──►  AWS Amplify Hosting, SSR
         └── Amazon DynamoDB — prescriptions, requests, offers, orders, order events
 ```
 
-| Layer | Choice | Why |
-|---|---|---|
-| Hosting | AWS Amplify Hosting, Next.js SSR | The hackathon requires Amplify; Next.js 16 SSR is supported |
-| Data | DynamoDB | Amplify Gen 3's managed Postgres is not available on this project (see Status) |
-| Scans | S3, private bucket | Photos are megabytes; a DynamoDB item is capped at 400 KB |
-| AI | Bedrock `claude-haiku-4-5` via EU inference profile | Vision input, available in `eu-north-1`, cheapest per page |
-| AWS access | Hand-written SigV4 in `lib/aws/sigv4.ts` | No SDK in the bundle; same credential path locally and in Lambda |
-| Payments | Simulated, behind a seam | A real gateway in a 3-minute demo is a reliability risk; Paystack drops in later |
+| Layer      | Choice                                              | Why                                                                              |
+| ---------- | --------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Hosting    | AWS Amplify Hosting, Next.js SSR                    | The hackathon requires Amplify; Next.js 16 SSR is supported                      |
+| Data       | DynamoDB                                            | Amplify Gen 3's managed Postgres is not available on this project (see Status)   |
+| Scans      | S3, private bucket                                  | Photos are megabytes; a DynamoDB item is capped at 400 KB                        |
+| AI         | Bedrock `claude-haiku-4-5` via EU inference profile | Vision input, available in `eu-north-1`, cheapest per page                       |
+| AWS access | Hand-written SigV4 in `lib/aws/sigv4.ts`            | No SDK in the bundle; same credential path locally and in Lambda                 |
+| Identity   | Signed session cookie, role-scoped                  | Cognito federation replaces the directory; guards and audit events stay the same |
+| Payments   | Simulated, behind a seam                            | A real gateway in a 3-minute demo is a reliability risk; Paystack drops in later |
 
 ### Why there is no inventory catalogue
 
@@ -77,6 +82,51 @@ stock table to go stale.
 happens when a line cannot be matched to the drug catalogue. Extraction is a convenience, never
 an authority: the pharmacist always sees the scan.
 
+## Access control and operational practices
+
+These are the parts that make it a system rather than a demo script:
+
+- **Every page and server action is authorized on the server.** A patient can only read their
+  own prescriptions and orders; pharmacy staff can only open their own store, answer requests
+  addressed to it, and pack its own orders; a rider can only advance a delivery they claimed.
+  Cross-tenant reads return 404, not 403, so resource ids cannot be probed.
+- **Prescription scans are private.** S3 blocks public access, and `/api/scans` checks the
+  stored patient/recipient relationship before streaming a byte. An unguessable key is not the
+  control.
+- **The order lifecycle is a table, not an `if` ladder** (`lib/domain/orders.ts`). The next
+  state, the role allowed to cause it, and the ownership rule live together, and the UI cannot
+  submit an actor of its own choosing.
+- **Expected failures are typed** (`lib/errors.ts`) and logged; unexpected ones are logged with
+  an event name and returned as a generic message. Pages show the actionable ones inline.
+- **Payment and rider claims are idempotent.** A conditional DynamoDB write makes a double
+  payment submit or two riders tapping Claim at once resolve to one event and one readable
+  refusal.
+- **Uploads are validated by signature**, not by the browser's MIME claim, and capped at 4 MB
+  for the Amplify invocation path.
+- **Sessions are HMAC-signed, HttpOnly, SameSite=Lax, Secure in production**, with an 8-hour
+  lifetime and a signing key that the app refuses to start without. Sign-in is rate limited.
+- **Security headers** are set in `next.config.ts`: HSTS, `nosniff`, frame denial, referrer
+  policy and a restrictive permissions policy.
+- **Structured JSON logs** carry event names and actor/order ids for CloudWatch Logs Insights.
+- **CI gates every push**: typecheck, lint, 35 unit tests, and a production build
+  (`.github/workflows/ci.yml`).
+
+The tests cover the order state machine, offer pricing/ranking, naira validation, session
+tokens and rate limiting. They run with `npm test`.
+
+### Roles in the demo
+
+| Identity                  | Lands on           | Can do                                              |
+| ------------------------- | ------------------ | --------------------------------------------------- |
+| Ada Obi (patient)         | `/orders`          | Upload, confirm lines, compare offers, pay, track   |
+| Pharmacy staff (6 stores) | `/pharmacy/[slug]` | Answer requests for that store, pack paid orders    |
+| Rider (3)                 | `/courier`         | Claim a packed package, advance the delivery        |
+| Operations                | `/ops`             | Read-only network overview; unblock a stalled order |
+
+The identity directory stands in for Cognito federation. Replacing it means changing
+`lib/auth/actions.ts` to consume an OIDC callback; the signed session, guards and audit events
+do not change.
+
 ## Status
 
 The full flow runs end to end, verified in a browser:
@@ -89,7 +139,9 @@ The full flow runs end to end, verified in a browser:
 - [x] Rider package claim and status updates
 - [x] Patient timeline: 8 events from order created to delivered
 - [x] DynamoDB persistence (`lib/dynamo.ts` + `lib/store.ts`), verified end to end against a real table
-- [ ] Deployed to AWS Amplify Hosting
+- [x] Deployed to AWS Amplify Hosting
+- [x] Role-based access control, private scan streaming, idempotent payment and claims
+- [x] Unit tests and CI (typecheck, lint, test, build)
 - [ ] Bedrock model access (see below)
 
 ### Two things blocking "fully live"
@@ -113,19 +165,23 @@ Requires Node.js 22+, AWS credentials for the `meddeliba` profile (or `AWS_PROFI
 DynamoDB table described below.
 
 ```bash
+cp .env.example .env.local      # set a 32+ byte session secret and an access code
 npm install
 npm run build
-npm start          # http://localhost:3000
+npm start                       # http://localhost:3000
 ```
+
+`MEDDELIBA_SESSION_SECRET` is required whenever `NODE_ENV=production` (including `next start`);
+the app refuses to sign sessions without it rather than falling back to a shared key.
 
 ### What the deployment runs on
 
-| Resource | Name |
-|---|---|
-| Amplify app | `meddeliba` (`d1brr9zhnpxhv7`), branch `main`, platform `WEB_COMPUTE` |
-| SSR compute role | `meddeliba-amplify-ssr` (DynamoDB, S3 scans, Bedrock invoke) |
-| DynamoDB table | `meddeliba`, `pk`/`sk`, on-demand |
-| Scan bucket | `meddeliba-scans-847169883901`, private, 30-day expiry on `scans/` |
+| Resource         | Name                                                                  |
+| ---------------- | --------------------------------------------------------------------- |
+| Amplify app      | `meddeliba` (`d1brr9zhnpxhv7`), branch `main`, platform `WEB_COMPUTE` |
+| SSR compute role | `meddeliba-amplify-ssr` (DynamoDB, S3 scans, Bedrock invoke)          |
+| DynamoDB table   | `meddeliba`, `pk`/`sk`, on-demand                                     |
+| Scan bucket      | `meddeliba-scans-847169883901`, private, 30-day expiry on `scans/`    |
 
 Every resource is in `eu-north-1`, the project's assigned Region.
 
@@ -161,19 +217,19 @@ created with `aws login`.
 The optional `@next/swc-linux-x64-gnu` binary is installed by npm normally; on a very slow
 network it can be fetched separately and extracted into `node_modules/@next/swc-linux-x64-gnu`.
 
-### Demo script
+### Demo walkthrough
 
-Four browser tabs, about ninety seconds:
+Every role signs in separately, which is the point. Use the reviewer access code at `/sign-in`.
 
-| Tab | Do this |
-|---|---|
-| `/prescriptions/new` | "Use the sample prescription" → confirm the two flagged lines → **Ask nearby pharmacies** |
-| `/requests/[id]` | Watch it say `0/5 replied`, then refresh itself as the pharmacy answers |
-| `/pharmacy/yaba-health-pharmacy` | Untick one medicine, **Send my offer** — the patient now sees 3/4 coverage |
-| `/requests/[id]` | **Choose** → **Pay** |
-| `/pharmacy/yaba-health-pharmacy` | **Start packing** → **Mark packed, call a rider** |
-| `/courier` | **Claim as Tunde** → picked up → start delivery → **Mark delivered** |
-| `/orders/[id]` | Timeline shows all eight events; status is **Delivered** |
+| As            | Do this                                                                                           |
+| ------------- | ------------------------------------------------------------------------------------------------- |
+| Patient       | `/prescriptions/new` → use the sample → confirm the two flagged lines → **Ask nearby pharmacies** |
+| Patient       | `/requests/[id]` shows `0/… replied`, then refreshes as stores answer                             |
+| Yaba pharmacy | Untick one medicine → **Send my offer**; it quotes 3/4 lines                                      |
+| Patient       | **Choose** → **Pay** — the order only moves once the payment action succeeds                      |
+| Yaba pharmacy | **Start packing** → **Mark packed, call a rider**                                                 |
+| Rider         | **Claim this package** → picked up → start delivery → **Mark delivered**                          |
+| Patient       | `/orders/[id]` shows all eight events and **Delivered**                                           |
 
 Set `MEDDELIBA_EXTRACTION=fixture` to skip Bedrock explicitly, or `MEDDELIBA_BEDROCK_MODEL` to
 switch model.
@@ -184,7 +240,10 @@ switch model.
 app/                 Next.js App Router pages (patient, pharmacy, rider)
 components/          Client-side helpers (auto refresh)
 lib/                 Domain types, catalogue matching, offers, store, actions, SigV4
+lib/auth/            Session tokens, identity directory, route/action guards
+lib/domain/          Order lifecycle and authorization rules
 lib/aws/sigv4.ts     Dependency-free AWS request signing
+tests/               Unit tests for state, pricing, validation, sessions, limits
 data/                Drug catalogue and seeded Lagos pharmacy network
 docs/                Architecture and extraction contract
 public/              Sample prescription used in the demo

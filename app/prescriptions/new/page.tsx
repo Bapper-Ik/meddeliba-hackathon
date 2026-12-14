@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { uploadPrescriptionAction } from "@/lib/actions";
+import { requirePatient } from "@/lib/auth/guard";
 import { extractionMode } from "@/lib/extraction";
 
 // Reads live demo state on every request; prerendering would freeze it.
@@ -10,6 +11,7 @@ export default async function NewPrescriptionPage({
 }: {
   searchParams: Promise<{ error?: string }>;
 }) {
+  await requirePatient("/prescriptions/new");
   const live = extractionMode() === "bedrock";
   const { error } = await searchParams;
 
@@ -19,8 +21,8 @@ export default async function NewPrescriptionPage({
         <p className="eyebrow">Step 1 of 3</p>
         <h1>Upload your prescription</h1>
         <p className="lede">
-          Photograph the whole page in good light. That is the only thing you have to do —
-          medDeliba reads it and takes it from here.
+          Photograph the whole page in good light. That is the only thing you have to do — medDeliba
+          reads it and takes it from here.
         </p>
       </header>
 
@@ -32,9 +34,9 @@ export default async function NewPrescriptionPage({
 
       {!live && (
         <div className="notice">
-          <strong>Sample mode.</strong> Bedrock model access is not enabled on this AWS project
-          yet, so uploads are read from the bundled sample prescription. The rest of the flow —
-          pharmacy notification, offers, checkout and delivery — is fully live.
+          <strong>Sample mode.</strong> Bedrock model access is not enabled on this AWS project yet,
+          so uploads are read from the bundled sample prescription. The rest of the flow — pharmacy
+          notification, offers, checkout and delivery — is fully live.
         </div>
       )}
 
@@ -59,16 +61,16 @@ export default async function NewPrescriptionPage({
               Read my prescription
             </button>
             <p className="tiny muted mb-0">
-              Your prescription is only shared with pharmacies you send it to, and only for
-              this request.
+              Your prescription is only shared with pharmacies you send it to, and only for this
+              request.
             </p>
           </form>
 
           <div className="card-foot">
             <h3>No photo handy?</h3>
             <p className="small muted">
-              Load the sample prescription used in the demo — four medicines, one line written
-              in shorthand, one that cannot be read.
+              Load the sample prescription used in the demo — four medicines, one line written in
+              shorthand, one that cannot be read.
             </p>
             <form action={uploadPrescriptionAction}>
               <input type="hidden" name="sample" value="1" />

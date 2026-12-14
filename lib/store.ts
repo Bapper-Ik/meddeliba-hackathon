@@ -6,9 +6,13 @@ import {
   getItem,
   key,
   putItem,
+  putItemIfAbsent,
   queryPk,
   scanType,
 } from "./dynamo";
+import { ConflictError, ForbiddenError, NotFoundError } from "./errors";
+import { canCancel, checkTransition, REFUSAL_MESSAGES } from "./domain/orders";
+import type { SessionActor } from "./auth/token";
 import type {
   Courier,
   Delivery,
@@ -152,7 +156,14 @@ export async function merchantBySlug(slug: string): Promise<Merchant | null> {
   return merchants.find((m) => m.slug === slug) ?? null;
 }
 
-export async function setMerchantOnline(merchantId: Id, online: boolean): Promise<void> {
+export async function setMerchantOnline(
+  merchantId: Id,
+  online: boolean,
+  actor: SessionActor,
+): Promise<void> {
+  if (actor.role !== "admin" && actor.merchantId !== merchantId) {
+    throw new ForbiddenError("You can only change your own store.");
+  }
   const merchant = await merchantById(merchantId);
   if (!merchant) return;
   merchant.online = online;
@@ -178,14 +189,18 @@ export interface ExtractionInput {
 }
 
 export async function createPrescription(params: {
-  patientId?: Id;
+  actor: SessionActor;
   imageUrl: string;
   extraction: ExtractionInput;
   extractionMode?: "bedrock" | "fixture";
 }): Promise<Prescription> {
+  if (params.actor.role !== "patient") {
+    throw new ForbiddenError("Only a patient can upload a prescription.");
+  }
+
   const prescription: Prescription = {
     id: newId("rx"),
-    patientId: params.patientId ?? DEMO_PATIENT_ID,
+    patientId: params.actor.sub,
     imageUrl: params.imageUrl,
     status: "extracted",
     extractionMode: params.extractionMode ?? "bedrock",
@@ -197,6 +212,15 @@ export async function createPrescription(params: {
     createdAt: nowIso(),
   };
   await putItem(key.prescription(prescription.id), "META", "prescription", prescription);
+
+  // Index the scan so /api/scans can decide whether this actor may see it,
+  // instead of relying on an unguessable URL as the only control.
+  const scanPrefix = "/api/scans/";
+  if (prescription.imageUrl.startsWith(scanPrefix)) {
+    await putItem(key.scan(prescription.imageUrl.slice(scanPrefix.length)), "OWNER", "scan_index", {
+      prescriptionId: prescription.id,
+    });
+  }
 
   for (const [index, line] of params.extraction.items.entries()) {
     const match = matchDrug({
@@ -238,13 +262,8 @@ export async function getPrescription(id: Id): Promise<Prescription | null> {
   return getItem<Prescription>(key.prescription(id), "META");
 }
 
-export async function listPrescriptionItems(
-  prescriptionId: Id,
-): Promise<PrescriptionItem[]> {
-  const items = await queryPk<PrescriptionItem>(
-    key.prescription(prescriptionId),
-    "ITEM#",
-  );
+export async function listPrescriptionItems(prescriptionId: Id): Promise<PrescriptionItem[]> {
+  const items = await queryPk<PrescriptionItem>(key.prescription(prescriptionId), "ITEM#");
   return items.sort((a, b) => a.lineNo - b.lineNo);
 }
 
@@ -256,12 +275,19 @@ export async function confirmItem(
     quantity?: number | null;
     drugId?: string | null;
   },
+  actor: SessionActor,
 ): Promise<PrescriptionItem | null> {
   const index = await getItem<{ prescriptionId: string; lineNo: number }>(
     `ITEM#${itemId}`,
     "OWNER",
   );
   if (!index) return null;
+  const prescription = await getPrescription(index.prescriptionId);
+  if (!prescription) return null;
+  if (actor.role !== "admin" && actor.sub !== prescription.patientId) {
+    throw new ForbiddenError("This prescription belongs to another patient.");
+  }
+
   const item = await getItem<PrescriptionItem>(
     key.prescription(index.prescriptionId),
     `ITEM#${pad(index.lineNo)}`,
@@ -300,11 +326,15 @@ export async function pendingItemCount(prescriptionId: Id): Promise<number> {
 
 export async function createSourcingRequest(params: {
   prescriptionId: Id;
+  actor: SessionActor;
   radiusKm?: number;
 }): Promise<SourcingRequest> {
   await ensureSeeded();
   const prescription = await getPrescription(params.prescriptionId);
-  if (!prescription) throw new Error("Prescription not found");
+  if (!prescription) throw new NotFoundError("Prescription not found");
+  if (params.actor.role !== "admin" && params.actor.sub !== prescription.patientId) {
+    throw new ForbiddenError("This prescription belongs to another patient.");
+  }
 
   const created = new Date();
   const request: SourcingRequest = {
@@ -317,6 +347,12 @@ export async function createSourcingRequest(params: {
     expiresAt: new Date(created.getTime() + REQUEST_TTL_MINUTES * 60_000).toISOString(),
   };
   await putItem(key.request(request.id), "META", "request", request);
+  await putItem(
+    key.prescription(prescription.id),
+    `REQUEST#${stamp(request.createdAt)}#${request.id}`,
+    "prescription_request",
+    { requestId: request.id, createdAt: request.createdAt },
+  );
 
   prescription.status = "broadcast";
   await putItem(key.prescription(prescription.id), "META", "prescription", prescription);
@@ -338,12 +374,7 @@ export async function createSourcingRequest(params: {
           notifiedAt,
           respondedAt: null,
         };
-        await putItem(
-          key.request(request.id),
-          `RCPT#${merchant.id}`,
-          "recipient",
-          recipient,
-        );
+        await putItem(key.request(request.id), `RCPT#${merchant.id}`, "recipient", recipient);
         // Denormalised inbox row so a store can list its requests in one query.
         await putItem(
           key.merchant(merchant.id),
@@ -379,10 +410,7 @@ export async function recipientFor(
   return getItem<RequestRecipient>(key.request(requestId), `RCPT#${merchantId}`);
 }
 
-export async function markRecipientViewed(
-  requestId: Id,
-  merchantId: Id,
-): Promise<void> {
+export async function markRecipientViewed(requestId: Id, merchantId: Id): Promise<void> {
   const recipient = await recipientFor(requestId, merchantId);
   if (!recipient || recipient.state !== "notified") return;
   recipient.state = "viewed";
@@ -423,8 +451,7 @@ export async function inboxForMerchant(merchantId: Id): Promise<InboxEntry[]> {
 
   const entries = loaded.filter((entry): entry is InboxEntry => entry !== null);
   return entries.sort(
-    (a, b) =>
-      new Date(b.request.createdAt).getTime() - new Date(a.request.createdAt).getTime(),
+    (a, b) => new Date(b.request.createdAt).getTime() - new Date(a.request.createdAt).getTime(),
   );
 }
 
@@ -434,19 +461,29 @@ export async function inboxForMerchant(merchantId: Id): Promise<InboxEntry[]> {
 
 export async function submitOffer(params: {
   requestId: Id;
-  merchantId: Id;
+  actor: SessionActor;
   lines: OfferLine[];
   note?: string | null;
 }): Promise<Offer> {
-  const existing = await getItem<Offer>(
-    key.request(params.requestId),
-    `OFFER#${params.merchantId}`,
-  );
+  if (params.actor.role !== "pharmacy" || !params.actor.merchantId) {
+    throw new ForbiddenError("Only pharmacy staff can answer a request.");
+  }
+  const merchantId = params.actor.merchantId;
+
+  const request = await getRequest(params.requestId);
+  if (!request) throw new NotFoundError("Request not found");
+  const recipient = await recipientFor(params.requestId, merchantId);
+  if (!recipient) throw new ForbiddenError("This request was not sent to your pharmacy.");
+  if (request.status !== "collecting") {
+    throw new ConflictError("This request is no longer accepting offers.");
+  }
+
+  const existing = await getItem<Offer>(key.request(params.requestId), `OFFER#${merchantId}`);
 
   const offer: Offer = existing ?? {
     id: newId("off"),
     requestId: params.requestId,
-    merchantId: params.merchantId,
+    merchantId,
     lines: [],
     note: null,
     createdAt: nowIso(),
@@ -456,30 +493,17 @@ export async function submitOffer(params: {
   offer.note = params.note ?? null;
   offer.createdAt = nowIso();
 
-  await putItem(
-    key.request(params.requestId),
-    `OFFER#${params.merchantId}`,
-    "offer",
-    offer,
-  );
+  await putItem(key.request(params.requestId), `OFFER#${merchantId}`, "offer", offer);
 
   // Index so checkout can go from an offer id straight to its request.
   await putItem(key.offer(offer.id), "OWNER", "offer_index", {
     requestId: params.requestId,
-    merchantId: params.merchantId,
+    merchantId,
   });
 
-  const recipient = await recipientFor(params.requestId, params.merchantId);
-  if (recipient) {
-    recipient.state = "responded";
-    recipient.respondedAt = nowIso();
-    await putItem(
-      key.request(params.requestId),
-      `RCPT#${params.merchantId}`,
-      "recipient",
-      recipient,
-    );
-  }
+  recipient.state = "responded";
+  recipient.respondedAt = nowIso();
+  await putItem(key.request(params.requestId), `RCPT#${merchantId}`, "recipient", recipient);
 
   return offer;
 }
@@ -506,10 +530,11 @@ export async function listOfferSummaries(requestId: Id): Promise<OfferSummary[]>
 /* Orders                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export async function createOrder(params: {
-  offerId: Id;
-  patientId?: Id;
-}): Promise<Order> {
+export async function createOrder(params: { offerId: Id; actor: SessionActor }): Promise<Order> {
+  if (params.actor.role !== "patient") {
+    throw new ForbiddenError("Only a patient can place an order.");
+  }
+
   // Resolve the offer through its index rather than scanning every request.
   const index = await getItem<{ requestId: string; merchantId: string }>(
     key.offer(params.offerId),
@@ -517,23 +542,21 @@ export async function createOrder(params: {
   );
   if (!index) throw new Error("Offer not found");
 
-  const offer = await getItem<Offer>(
-    key.request(index.requestId),
-    `OFFER#${index.merchantId}`,
-  );
+  const offer = await getItem<Offer>(key.request(index.requestId), `OFFER#${index.merchantId}`);
   const request = await getRequest(index.requestId);
-  if (!offer || !request) throw new Error("Offer not found");
+  if (!offer || !request) throw new NotFoundError("Offer not found");
+  if (request.patientId !== params.actor.sub) {
+    throw new ForbiddenError("This offer belongs to another patient.");
+  }
 
   const items = await listPrescriptionItems(request.prescriptionId);
-  const available = offer.lines.filter(
-    (l) => l.available && (l.unitPriceNgn ?? 0) > 0,
-  );
+  const available = offer.lines.filter((l) => l.available && (l.unitPriceNgn ?? 0) > 0);
 
   const order: Order = {
     id: newId("ord"),
     requestId: request.id,
     prescriptionId: request.prescriptionId,
-    patientId: params.patientId ?? request.patientId,
+    patientId: params.actor.sub,
     merchantId: offer.merchantId,
     status: "awaiting_payment",
     itemsTotalNgn: 0,
@@ -541,11 +564,11 @@ export async function createOrder(params: {
     totalNgn: 0,
     paidAt: null,
     deliveredAt: null,
+    paymentRef: null,
     createdAt: nowIso(),
   };
 
   let total = 0;
-  let line = 1;
   const orderItems: OrderItem[] = [];
   for (const offerLine of available) {
     const item = items.find((i) => i.id === offerLine.prescriptionItemId);
@@ -563,17 +586,11 @@ export async function createOrder(params: {
       quantity,
       unitPriceNgn: unitPrice,
     });
-    line += 1;
   }
 
   await Promise.all(
     orderItems.map((orderItem, index) =>
-      putItem(
-        key.order(order.id),
-        `ITEM#${pad(index + 1)}`,
-        "order_item",
-        orderItem,
-      ),
+      putItem(key.order(order.id), `ITEM#${pad(index + 1)}`, "order_item", orderItem),
     ),
   );
 
@@ -617,9 +634,7 @@ export async function listOrderItems(orderId: Id): Promise<OrderItem[]> {
 
 export async function listOrderEvents(orderId: Id): Promise<OrderEvent[]> {
   const events = await queryPk<OrderEvent>(key.order(orderId), "EVENT#");
-  return events.sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
-  );
+  return events.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
 }
 
 export async function listOrdersForPatient(patientId: Id = DEMO_PATIENT_ID): Promise<Order[]> {
@@ -629,9 +644,7 @@ export async function listOrdersForPatient(patientId: Id = DEMO_PATIENT_ID): Pro
     const order = await getOrder(row.orderId);
     if (order) orders.push(order);
   }
-  return orders.sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+  return orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 export async function listOrdersForMerchant(merchantId: Id): Promise<Order[]> {
@@ -641,9 +654,7 @@ export async function listOrdersForMerchant(merchantId: Id): Promise<Order[]> {
     const order = await getOrder(row.orderId);
     if (order) orders.push(order);
   }
-  return orders.sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
-  );
+  return orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 async function recordEvent(
@@ -669,71 +680,101 @@ async function recordEvent(
   return event;
 }
 
-const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
-  awaiting_payment: "paid",
-  paid: "packing",
-  packing: "ready_for_pickup",
-  ready_for_pickup: "assigned",
-  assigned: "picked_up",
-  picked_up: "delivering",
-  delivering: "delivered",
-};
-
-const TRANSITION_MESSAGE: Partial<Record<OrderStatus, string>> = {
-  paid: "Payment received. The pharmacy has been notified to pack your order.",
-  packing: "The pharmacy is packing your medicines.",
-  ready_for_pickup: "Packed and waiting for a rider.",
-  assigned: "A rider has been assigned.",
-  picked_up: "The rider has collected your package.",
-  delivering: "Your order is on the way.",
-  delivered: "Delivered. Please follow the dosage instructions on your prescription.",
-};
-
-export async function advanceOrder(
-  orderId: Id,
-  actor: OrderEvent["actor"],
-): Promise<Order | null> {
+/**
+ * Payment is idempotent: a double-submit writes one payment marker and returns
+ * the same paid order instead of recording the event twice. The marker is the
+ * seam a real gateway webhook would use, keyed by the provider reference.
+ */
+export async function payOrder(orderId: Id, actor: SessionActor): Promise<Order | null> {
   const order = await getOrder(orderId);
   if (!order) return null;
 
-  const next = NEXT_STATUS[order.status];
-  if (!next) return order;
+  if (order.status !== "awaiting_payment") {
+    if (order.paidAt) return order;
+    throw new ConflictError("This order is not waiting for payment.");
+  }
+  if (actor.role !== "patient" || order.patientId !== actor.sub) {
+    throw new ForbiddenError("This order belongs to another patient.");
+  }
 
-  order.status = next;
+  const claimed = await putItemIfAbsent(key.order(orderId), "PAYMENT", "payment", {
+    at: nowIso(),
+    actorId: actor.sub,
+  });
+  if (!claimed) {
+    return getOrder(orderId);
+  }
+
+  return advanceOrder(orderId, actor);
+}
+
+/** Maps a session role onto the audit actor recorded with each event. */
+function eventActor(actor: SessionActor): OrderEvent["actor"] {
+  switch (actor.role) {
+    case "pharmacy":
+      return "merchant";
+    case "rider":
+      return "courier";
+    case "patient":
+      return "patient";
+    case "admin":
+      return "system";
+  }
+}
+
+export async function advanceOrder(orderId: Id, actor: SessionActor): Promise<Order | null> {
+  const order = await getOrder(orderId);
+  if (!order) return null;
+
+  const delivery = await getDelivery(orderId);
+  const check = checkTransition({ order, delivery, actor });
+  if (!check.ok) {
+    if (check.reason === "terminal") return order;
+    throw new ForbiddenError(REFUSAL_MESSAGES[check.reason]);
+  }
+
+  const next = check.next;
   const at = nowIso();
-  if (next === "paid") order.paidAt = at;
+  order.status = next;
+  if (next === "paid") {
+    order.paidAt = at;
+    // A real gateway reference arrives from the provider webhook. Recording one
+    // here keeps the order shape identical once Paystack is wired in.
+    order.paymentRef = `pay_sim_${newId("ref").slice(4)}`;
+  }
   if (next === "delivered") order.deliveredAt = at;
 
   if (next === "ready_for_pickup") {
     await ensureDelivery(order.id);
   }
   if (next === "picked_up") {
-    const delivery = await ensureDelivery(order.id);
-    delivery.pickedUpAt = at;
-    await putItem(key.order(order.id), "DELIVERY", "delivery", delivery);
+    const current = await ensureDelivery(order.id);
+    current.pickedUpAt = at;
+    await putItem(key.order(order.id), "DELIVERY", "delivery", current);
   }
   if (next === "delivered") {
-    const delivery = await ensureDelivery(order.id);
-    delivery.deliveredAt = at;
-    await putItem(key.order(order.id), "DELIVERY", "delivery", delivery);
+    const current = await ensureDelivery(order.id);
+    current.deliveredAt = at;
+    await putItem(key.order(order.id), "DELIVERY", "delivery", current);
   }
 
   await putItem(key.order(order.id), "META", "order", order);
-  await recordEvent(order, actor, next, TRANSITION_MESSAGE[next] ?? next.replace(/_/g, " "));
+  await recordEvent(order, eventActor(actor), next, check.message);
   return order;
 }
 
-export async function cancelOrder(
-  orderId: Id,
-  actor: OrderEvent["actor"] = "patient",
-): Promise<Order | null> {
+export async function cancelOrder(orderId: Id, actor: SessionActor): Promise<Order | null> {
   const order = await getOrder(orderId);
   if (!order) return null;
   if (order.status === "delivered" || order.status === "cancelled") return order;
 
+  if (!canCancel(order, actor)) {
+    throw new ForbiddenError("This order can no longer be cancelled.");
+  }
+
   order.status = "cancelled";
   await putItem(key.order(order.id), "META", "order", order);
-  await recordEvent(order, actor, "cancelled", "Order cancelled.");
+  await recordEvent(order, eventActor(actor), "cancelled", "Order cancelled.");
   return order;
 }
 
@@ -778,24 +819,42 @@ export async function listAvailablePackages(): Promise<AvailablePackage[]> {
           merchantById(order.merchantId),
           listOrderItems(order.id),
         ]);
-        return merchant
-          ? { order, merchant, itemCount: items.length }
-          : null;
+        return merchant ? { order, merchant, itemCount: items.length } : null;
       }),
   );
 
   return results
     .filter((entry): entry is AvailablePackage => entry !== null)
-    .sort(
-    (a, b) => new Date(a.order.createdAt).getTime() - new Date(b.order.createdAt).getTime(),
-  );
+    .sort((a, b) => new Date(a.order.createdAt).getTime() - new Date(b.order.createdAt).getTime());
 }
 
-export async function claimDelivery(orderId: Id, courierId: Id): Promise<Order | null> {
+export async function claimDelivery(orderId: Id, actor: SessionActor): Promise<Order | null> {
+  if (actor.role !== "rider" || !actor.courierId) {
+    throw new ForbiddenError("Only a rider can claim a delivery.");
+  }
+
   const order = await getOrder(orderId);
-  if (!order || order.status !== "ready_for_pickup") return order ?? null;
+  if (!order) return null;
+  if (order.status !== "ready_for_pickup") {
+    throw new ConflictError("This package is not waiting for a rider.");
+  }
 
   const delivery = await ensureDelivery(orderId);
+  if (delivery.courierId) {
+    throw new ConflictError("Another rider has already claimed this package.");
+  }
+
+  // Two riders can hit Claim at the same instant on different instances.
+  // The marker turns that race into one winner and one readable refusal.
+  const claimed = await putItemIfAbsent(key.order(orderId), "CLAIM", "delivery_claim", {
+    courierId: actor.courierId,
+    at: nowIso(),
+  });
+  if (!claimed) {
+    throw new ConflictError("Another rider has already claimed this package.");
+  }
+
+  const courierId = actor.courierId;
   delivery.courierId = courierId;
   delivery.claimedAt = nowIso();
   await putItem(key.order(orderId), "DELIVERY", "delivery", delivery);
@@ -821,9 +880,36 @@ export async function deliveriesForCourier(courierId: Id): Promise<Order[]> {
     const order = await getOrder(row.orderId);
     if (order) orders.push(order);
   }
-  return orders.sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  return orders.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+/* -------------------------------------------------------------------------- */
+/* Access control for stored scans                                             */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A scan is readable by the patient who uploaded it and by pharmacies the
+ * request was actually sent to. The object key is unguessable, but that is not
+ * an access control, so the check happens on every byte served.
+ */
+export async function canReadScan(actor: SessionActor, objectKey: string): Promise<boolean> {
+  const index = await getItem<{ prescriptionId: string }>(key.scan(objectKey), "OWNER");
+  if (!index) return false;
+  if (actor.role === "admin") return true;
+
+  const prescription = await getPrescription(index.prescriptionId);
+  if (!prescription) return false;
+  if (actor.role === "patient") return prescription.patientId === actor.sub;
+  if (actor.role !== "pharmacy" || !actor.merchantId) return false;
+
+  const requests = await queryPk<{ requestId: string }>(
+    key.prescription(prescription.id),
+    "REQUEST#",
   );
+  for (const row of requests) {
+    if (await recipientFor(row.requestId, actor.merchantId)) return true;
+  }
+  return false;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -834,9 +920,7 @@ export async function merchantStats(merchantId: Id) {
   const inbox = await inboxForMerchant(merchantId);
   const orders = await listOrdersForMerchant(merchantId);
   return {
-    incoming: inbox.filter(
-      (e) => !e.hasOffer && e.request.status === "collecting",
-    ).length,
+    incoming: inbox.filter((e) => !e.hasOffer && e.request.status === "collecting").length,
     toPack: orders.filter((o) => o.status === "paid" || o.status === "packing").length,
     delivered: orders.filter((o) => o.status === "delivered").length,
   };
@@ -858,6 +942,8 @@ export async function resetDemoData(): Promise<void> {
     "merchant_order",
     "patient_order",
     "courier_order",
+    "payment",
+    "delivery_claim",
   ] as const;
 
   for (const type of types) {
@@ -865,6 +951,8 @@ export async function resetDemoData(): Promise<void> {
   }
   await deleteByType("item_index");
   await deleteByType("offer_index");
+  await deleteByType("scan_index");
+  await deleteByType("prescription_request");
 
   seedChecked = false;
   await ensureSeeded();

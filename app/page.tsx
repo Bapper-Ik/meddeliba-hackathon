@@ -11,10 +11,10 @@ export default function Home() {
           Every medicine, sourced.
         </h1>
         <p className="lede">
-          In Nigeria a prescription often means walking from one pharmacy to the next, hoping
-          each one has what the doctor ordered. medDeliba reads the prescription, asks the
-          pharmacies near you what they actually have on the shelf right now, and gets the whole
-          course to your door.
+          In Nigeria a prescription often means walking from one pharmacy to the next, hoping each
+          one has what the doctor ordered. medDeliba reads the prescription, asks the pharmacies
+          near you what they actually have on the shelf right now, and gets the whole course to your
+          door.
         </p>
         <div className="actions row">
           <Link className="button" href="/prescriptions/new">
@@ -34,22 +34,20 @@ export default function Home() {
         <article>
           <h2>2. We read it</h2>
           <p>
-            AI pulls out each drug, strength and quantity, and flags anything it is unsure about
-            for you to confirm.
+            AI pulls out each drug, strength and quantity, and flags anything it is unsure about for
+            you to confirm.
           </p>
         </article>
         <article>
           <h2>3. We ask</h2>
           <p>
-            Nearby pharmacies that are online get the list and your scan. They answer line by
-            line, with prices.
+            Nearby pharmacies that are online get the list and your scan. They answer line by line,
+            with prices.
           </p>
         </article>
         <article>
           <h2>4. You choose</h2>
-          <p>
-            Compare who can fill the most of your prescription, at what price, and check out.
-          </p>
+          <p>Compare who can fill the most of your prescription, at what price, and check out.</p>
         </article>
         <article>
           <h2>5. We deliver</h2>
@@ -68,9 +66,9 @@ export default function Home() {
         <p className="small muted mb-0">
           Asking pharmacies to keep a stock list current always fails: walk-in customers drain
           shelves minute to minute, so any list is wrong by lunchtime, and no owner will maintain
-          it. medDeliba never claims to know what is on a shelf. It asks the pharmacist standing
-          in front of it, for this prescription, right now — so the price a patient sees is true
-          at the moment they pay.
+          it. medDeliba never claims to know what is on a shelf. It asks the pharmacist standing in
+          front of it, for this prescription, right now — so the price a patient sees is true at the
+          moment they pay.
         </p>
       </section>
     </>

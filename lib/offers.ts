@@ -1,9 +1,4 @@
-import type {
-  Merchant,
-  Offer,
-  OfferSummary,
-  PrescriptionItem,
-} from "./types";
+import type { Merchant, Offer, OfferSummary, PrescriptionItem } from "./types";
 
 /**
  * Turns a merchant's raw answer into the numbers the patient compares.

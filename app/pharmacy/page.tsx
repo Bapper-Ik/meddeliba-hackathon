@@ -1,11 +1,20 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { toggleOnlineAction } from "@/lib/actions";
+import { requirePharmacy } from "@/lib/auth/guard";
 import { inboxForMerchant, listMerchants, listOrdersForMerchant } from "@/lib/store";
 
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
 
 export default async function PharmacyIndexPage() {
+  const actor = await requirePharmacy("/pharmacy");
+
+  // Staff belong to one store. Administration gets the network view.
+  if (actor.role === "pharmacy" && actor.merchantSlug) {
+    redirect(`/pharmacy/${actor.merchantSlug}`);
+  }
+
   const merchants = await listMerchants();
   const cards = await Promise.all(
     merchants.map(async (merchant) => {
@@ -26,8 +35,8 @@ export default async function PharmacyIndexPage() {
         <p className="eyebrow">For pharmacies</p>
         <h1>Your store</h1>
         <p className="lede">
-          Pharmacies do not keep a stock catalogue here. Go online when you are behind the
-          counter, answer the requests that arrive, and pack the orders you win.
+          Pharmacies do not keep a stock catalogue here. Go online when you are behind the counter,
+          answer the requests that arrive, and pack the orders you win.
         </p>
       </header>
 
@@ -54,9 +63,7 @@ export default async function PharmacyIndexPage() {
               </div>
 
               <div className="row" style={{ gap: 8 }}>
-                <span className={`badge ${waiting > 0 ? "warn" : ""}`}>
-                  {waiting} to answer
-                </span>
+                <span className={`badge ${waiting > 0 ? "warn" : ""}`}>{waiting} to answer</span>
                 <span className="badge">{toPack} to pack</span>
                 <span className="badge">{orderCount} orders</span>
               </div>

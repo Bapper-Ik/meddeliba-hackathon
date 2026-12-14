@@ -1,7 +1,7 @@
 # medDeliba: a prescription is not a shopping list
 
-*Upload a photo of a prescription. Get every medicine on it, from pharmacies that actually have
-it, without walking between stores.*
+_Upload a photo of a prescription. Get every medicine on it, from pharmacies that actually have
+it, without walking between stores._
 
 **Category: `#social-good`**
 
@@ -39,8 +39,8 @@ The patient does exactly one thing: photographs the prescription.
 1. **AI reads the scan.** A vision model on Amazon Bedrock extracts each drug, strength, form and
    quantity, plus anything it cannot read. Lines with low confidence are flagged for the patient
    to correct before anything leaves the device.
-2. **Nearby online pharmacies are asked.** Each store receives the extracted list *and the
-   original scan*, so the pharmacist dispenses against the prescription rather than the model's
+2. **Nearby online pharmacies are asked.** Each store receives the extracted list _and the
+   original scan_, so the pharmacist dispenses against the prescription rather than the model's
    reading. Stores answer line by line: have it, quantity, price — or not.
 3. **The patient compares.** One table shows store × coverage × basket total. Nobody has to guess
    who is cheapest, or who can actually fill the whole course.
@@ -68,8 +68,8 @@ four lines, the patient sees "3/4 lines" and can place a second order for the re
 
 ## What I learned building it
 
-The hard part was not the AI. It was designing the data model around a *question* rather than a
-*record*: `requests` are broadcast, `request_recipients` track who was asked, and `offers` are
+The hard part was not the AI. It was designing the data model around a _question_ rather than a
+_record_: `requests` are broadcast, `request_recipients` track who was asked, and `offers` are
 per-request answers. There is no stock table, because there is no stock truth to store.
 
 The second lesson was about honesty in AI products. Extraction will be wrong sometimes, so the
@@ -78,7 +78,7 @@ loudly. A pharmacist who catches a misread drug is the system working, not faili
 
 ## Try it
 
-- Live: *deployed on AWS Amplify Hosting*
+- Live: _deployed on AWS Amplify Hosting_
 - Source: https://github.com/Bapper-Ik/meddeliba-hackathon
 
 Built for the **Amplify Your Ideas** hackathon, using the AWS Agent Toolkit Amplify skill to

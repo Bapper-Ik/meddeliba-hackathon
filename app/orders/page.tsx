@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { requirePatient } from "@/lib/auth/guard";
 import { naira, orderStatusLabel, relativeTime } from "@/lib/format";
 import { listOrderItems, listOrdersForPatient, merchantById } from "@/lib/store";
 
@@ -6,7 +7,8 @@ import { listOrderItems, listOrdersForPatient, merchantById } from "@/lib/store"
 export const dynamic = "force-dynamic";
 
 export default async function OrdersPage() {
-  const orders = await listOrdersForPatient();
+  const actor = await requirePatient("/orders");
+  const orders = await listOrdersForPatient(actor.sub);
   const rows = await Promise.all(
     orders.map(async (order) => ({
       order,
@@ -21,8 +23,8 @@ export default async function OrdersPage() {
         <p className="eyebrow">Your account</p>
         <h1>My orders</h1>
         <p className="lede">
-          Everything you have ordered through medDeliba, newest first. Open an order to follow
-          it in real time.
+          Everything you have ordered through medDeliba, newest first. Open an order to follow it in
+          real time.
         </p>
       </header>
 

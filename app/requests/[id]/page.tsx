@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { chooseOfferAction } from "@/lib/actions";
+import { requireActor } from "@/lib/auth/guard";
 import { naira, timeLeft } from "@/lib/format";
 import { rankOffers } from "@/lib/offers";
 import {
@@ -13,14 +14,13 @@ import {
   merchantById,
 } from "@/lib/store";
 
-export default async function RequestPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function RequestPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const actor = await requireActor(["patient", "admin"], `/requests/${id}`);
+
   const request = await getRequest(id);
   if (!request) notFound();
+  if (actor.role !== "admin" && request.patientId !== actor.sub) notFound();
 
   const prescription = await getPrescription(request.prescriptionId);
   if (!prescription) notFound();
@@ -36,9 +36,7 @@ export default async function RequestPage({
     await Promise.all(
       recipients.map(async (recipient) => {
         const merchant = await merchantById(recipient.merchantId);
-        return merchant
-          ? { id: recipient.id, name: merchant.name, area: merchant.area }
-          : null;
+        return merchant ? { id: recipient.id, name: merchant.name, area: merchant.area } : null;
       }),
     )
   ).filter((entry): entry is { id: string; name: string; area: string } => entry !== null);
@@ -98,9 +96,7 @@ export default async function RequestPage({
       {offers.length === 0 ? (
         <section className="card">
           <h2 className="mt-0">Waiting for the first answer</h2>
-          <p className="small muted">
-            These pharmacies were notified and can see your scan:
-          </p>
+          <p className="small muted">These pharmacies were notified and can see your scan:</p>
           <div className="row">
             {recipientBadges.map((entry) => (
               <span className="badge" key={entry.id}>
@@ -110,8 +106,8 @@ export default async function RequestPage({
           </div>
           <div className="card-foot">
             <p className="small muted mb-0">
-              Running the demo? Open <Link href="/pharmacy">the pharmacy side</Link> in another
-              tab and answer the request as one of these stores.
+              Running the demo? Open <Link href="/pharmacy">the pharmacy side</Link> in another tab
+              and answer the request as one of these stores.
             </p>
           </div>
         </section>
@@ -154,9 +150,7 @@ export default async function RequestPage({
                           {summary.coveredLines}/{summary.totalLines} lines
                         </span>
                         {summary.missingItemIds.length > 0 && (
-                          <div className="tiny muted">
-                            missing {summary.missingItemIds.length}
-                          </div>
+                          <div className="tiny muted">missing {summary.missingItemIds.length}</div>
                         )}
                       </td>
                       <td className="num small">{naira(summary.itemsTotalNgn)}</td>

@@ -65,12 +65,7 @@ export interface Courier {
 /* Prescriptions                                                               */
 /* -------------------------------------------------------------------------- */
 
-export type PrescriptionStatus =
-  | "uploaded"
-  | "extracted"
-  | "broadcast"
-  | "ordered"
-  | "archived";
+export type PrescriptionStatus = "uploaded" | "extracted" | "broadcast" | "ordered" | "archived";
 
 /** One line as the model read it off the page, before any human correction. */
 export interface ExtractedLine {
@@ -122,11 +117,7 @@ export interface Prescription {
 /* Sourcing requests                                                           */
 /* -------------------------------------------------------------------------- */
 
-export type RequestStatus =
-  | "collecting"
-  | "ready"
-  | "expired"
-  | "converted";
+export type RequestStatus = "collecting" | "ready" | "expired" | "converted";
 
 export type RecipientState = "notified" | "viewed" | "responded" | "declined";
 
@@ -207,6 +198,8 @@ export interface Order {
   totalNgn: number;
   paidAt: Iso | null;
   deliveredAt: Iso | null;
+  /** Gateway reference for the payment, recorded when the order is paid. */
+  paymentRef: string | null;
   createdAt: Iso;
 }
 

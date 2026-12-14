@@ -9,7 +9,7 @@ partial treatment has real clinical consequences.
 
 ## The core insight
 
-Pharmacy stock is *unreliable to record and reliable to ask about*. Walk-in customers drain
+Pharmacy stock is _unreliable to record and reliable to ask about_. Walk-in customers drain
 shelves minute to minute, so any catalogue the merchant has to keep updated is wrong within a
 day — and merchants will not maintain it. medDeliba therefore does not read inventory. It
 fan-outs the prescription as a live request and each store answers from the shelf in front of
@@ -18,6 +18,7 @@ them, for this patient, right now.
 ## Product model
 
 **Store side (self-serve onboarding, like an e-commerce merchant)**
+
 1. Merchant registers the store: name, area, address, phone, opening hours, online/offline.
 2. Merchant goes online when they are behind the counter.
 3. On an incoming request, the store sees **the prescription image itself** (so AI extraction
@@ -26,6 +27,7 @@ them, for this patient, right now.
 5. Later it receives paid orders to pack and hand to a courier.
 
 **Patient side**
+
 1. Upload a photo of the prescription — the only thing the patient does at the start.
 2. AI extracts drugs, strength and quantity; low-confidence lines are flagged for confirmation.
 3. The request is broadcast to nearby online stores.
@@ -58,15 +60,15 @@ Next.js 16 App Router on AWS Amplify Hosting (SSR)
 └── Hand-written SigV4 (lib/aws/sigv4.ts) — no SDK in the bundle
 ```
 
-| Decision | Reason |
-|---|---|
-| Request/response sourcing, no inventory catalogue | Matches how small pharmacies actually operate |
-| Amplify Hosting + Next.js SSR | Hackathon requires Amplify; Next.js 16 SSR is supported |
-| DynamoDB instead of Amplify Gen 3 Postgres | `amplifygen3` allows zero apps on this project |
-| Bedrock `claude-haiku-4-5` via EU inference profile | Vision-capable in `eu-north-1`, cheap per page |
-| No Textract | Not in `eu-north-1`, paid-plan only |
-| Prescription image shown to merchant | Human check on AI extraction; builds trust |
-| Simulated payment behind a provider seam | Gateway integration is not the risk worth taking in a live demo |
+| Decision                                            | Reason                                                          |
+| --------------------------------------------------- | --------------------------------------------------------------- |
+| Request/response sourcing, no inventory catalogue   | Matches how small pharmacies actually operate                   |
+| Amplify Hosting + Next.js SSR                       | Hackathon requires Amplify; Next.js 16 SSR is supported         |
+| DynamoDB instead of Amplify Gen 3 Postgres          | `amplifygen3` allows zero apps on this project                  |
+| Bedrock `claude-haiku-4-5` via EU inference profile | Vision-capable in `eu-north-1`, cheap per page                  |
+| No Textract                                         | Not in `eu-north-1`, paid-plan only                             |
+| Prescription image shown to merchant                | Human check on AI extraction; builds trust                      |
+| Simulated payment behind a provider seam            | Gateway integration is not the risk worth taking in a live demo |
 
 ### Hosting constraint discovered
 
@@ -106,19 +108,19 @@ so a request reaching six stores costs about two round trips, not twelve.
 
 A single table with a generic key, and one access pattern per screen:
 
-| Entity | PK | SK |
-|---|---|---|
-| merchant | `MERCHANT#<id>` | `PROFILE` |
-| prescription | `RX#<id>` | `META` |
-| prescription item | `RX#<id>` | `ITEM#<lineNo>` |
-| request | `REQ#<id>` | `META` |
-| recipient | `REQ#<id>` | `RCPT#<merchantId>` |
-| offer | `REQ#<id>` | `OFFER#<merchantId>` |
-| order | `ORDER#<id>` | `META` |
-| order item | `ORDER#<id>` | `ITEM#<n>` |
-| order event | `ORDER#<id>` | `EVENT#<timestamp>` |
-| merchant inbox | `MERCHANT#<id>` | `REQ#<requestId>` |
-| courier queue | `COURIER#<id>` | `ORDER#<orderId>` |
+| Entity            | PK              | SK                   |
+| ----------------- | --------------- | -------------------- |
+| merchant          | `MERCHANT#<id>` | `PROFILE`            |
+| prescription      | `RX#<id>`       | `META`               |
+| prescription item | `RX#<id>`       | `ITEM#<lineNo>`      |
+| request           | `REQ#<id>`      | `META`               |
+| recipient         | `REQ#<id>`      | `RCPT#<merchantId>`  |
+| offer             | `REQ#<id>`      | `OFFER#<merchantId>` |
+| order             | `ORDER#<id>`    | `META`               |
+| order item        | `ORDER#<id>`    | `ITEM#<n>`           |
+| order event       | `ORDER#<id>`    | `EVENT#<timestamp>`  |
+| merchant inbox    | `MERCHANT#<id>` | `REQ#<requestId>`    |
+| courier queue     | `COURIER#<id>`  | `ORDER#<orderId>`    |
 
 Every write that moves an order also writes its `EVENT` item in the same transaction, which is
 what makes the patient's timeline exact rather than reconstructed.

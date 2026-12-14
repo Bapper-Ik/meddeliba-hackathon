@@ -1,12 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { broadcastAction, confirmLineAction } from "@/lib/actions";
+import { requirePatient } from "@/lib/auth/guard";
 import { drugById } from "@/lib/catalogue";
-import {
-  getPrescription,
-  listPrescriptionItems,
-  pendingItemCount,
-} from "@/lib/store";
+import { getPrescription, listPrescriptionItems, pendingItemCount } from "@/lib/store";
 
 export default async function ReviewPrescriptionPage({
   params,
@@ -14,8 +11,12 @@ export default async function ReviewPrescriptionPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const actor = await requirePatient(`/prescriptions/${id}`);
+
   const prescription = await getPrescription(id);
   if (!prescription) notFound();
+  // A patient must not learn that another patient's prescription id exists.
+  if (actor.role !== "admin" && prescription.patientId !== actor.sub) notFound();
 
   const items = await listPrescriptionItems(prescription.id);
   const pending = await pendingItemCount(prescription.id);
@@ -51,7 +52,6 @@ export default async function ReviewPrescriptionPage({
             <span className="badge info">{items.length} lines</span>
           </div>
           <div className="scan">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={prescription.imageUrl} alt="Uploaded prescription" />
           </div>
           {prescription.unreadable.length > 0 && (
@@ -132,7 +132,11 @@ export default async function ReviewPrescriptionPage({
                           placeholder="500 mg"
                         />
                       </div>
-                      <button className="button small" type="submit" style={{ alignSelf: "flex-end" }}>
+                      <button
+                        className="button small"
+                        type="submit"
+                        style={{ alignSelf: "flex-end" }}
+                      >
                         Confirm
                       </button>
                     </div>
@@ -144,7 +148,9 @@ export default async function ReviewPrescriptionPage({
 
           <div className="card">
             <h2 className="mt-0">
-              {pending === 0 ? "Everything checks out" : `${pending} line${pending === 1 ? "" : "s"} to confirm`}
+              {pending === 0
+                ? "Everything checks out"
+                : `${pending} line${pending === 1 ? "" : "s"} to confirm`}
             </h2>
             <p className="small muted">
               When you send this, every pharmacy that is online right now gets the list and your

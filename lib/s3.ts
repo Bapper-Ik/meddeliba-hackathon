@@ -12,8 +12,7 @@ import { resolveCredentials, signRequest } from "./aws/sigv4";
  */
 
 export const SCANS_REGION = process.env.MEDDELIBA_AWS_REGION ?? "eu-north-1";
-export const SCANS_BUCKET =
-  process.env.MEDDELIBA_SCANS_BUCKET ?? "meddeliba-scans-847169883901";
+export const SCANS_BUCKET = process.env.MEDDELIBA_SCANS_BUCKET ?? "meddeliba-scans-847169883901";
 
 function endpoint(): string {
   return `${SCANS_BUCKET}.s3.${SCANS_REGION}.amazonaws.com`;
@@ -22,18 +21,12 @@ function endpoint(): string {
 function requireCredentials() {
   const credentials = resolveCredentials();
   if (!credentials) {
-    throw new Error(
-      "No AWS credentials found, so the prescription scan cannot be stored.",
-    );
+    throw new Error("No AWS credentials found, so the prescription scan cannot be stored.");
   }
   return credentials;
 }
 
-export async function putScan(
-  key: string,
-  bytes: Buffer,
-  contentType: string,
-): Promise<void> {
+export async function putScan(key: string, bytes: Buffer, contentType: string): Promise<void> {
   const host = endpoint();
   const path = `/${key}`;
   const signed = signRequest({
@@ -54,9 +47,7 @@ export async function putScan(
   });
 
   if (!response.ok) {
-    throw new Error(
-      `S3 rejected the scan upload (${response.status}): ${await response.text()}`,
-    );
+    throw new Error(`S3 rejected the scan upload (${response.status}): ${await response.text()}`);
   }
 }
 

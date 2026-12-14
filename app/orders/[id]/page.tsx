@@ -2,6 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { AutoRefresh } from "@/components/AutoRefresh";
 import { payOrderAction } from "@/lib/actions";
+import { requireActor } from "@/lib/auth/guard";
 import { naira, ORDER_STEPS, orderStatusLabel, relativeTime } from "@/lib/format";
 import {
   getOrder,
@@ -11,14 +12,13 @@ import {
   merchantById,
 } from "@/lib/store";
 
-export default async function OrderPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default async function OrderPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const actor = await requireActor(["patient", "admin"], `/orders/${id}`);
+
   const order = await getOrder(id);
   if (!order) notFound();
+  if (actor.role !== "admin" && order.patientId !== actor.sub) notFound();
 
   const merchant = await merchantById(order.merchantId);
   const items = await listOrderItems(order.id);
@@ -118,12 +118,12 @@ export default async function OrderPage({
             </div>
           </div>
 
-          {order.status === "awaiting_payment" && (
+          {order.status === "awaiting_payment" && actor.role === "patient" && (
             <div className="card">
               <h2 className="mt-0">Pay for your order</h2>
               <p className="small muted">
-                This demo uses a simulated payment. In production this button hands off to
-                Paystack and the order only moves forward once the charge succeeds.
+                This demo uses a simulated payment. In production this button hands off to Paystack
+                and the order only moves forward once the charge succeeds.
               </p>
               <form action={payOrderAction}>
                 <input type="hidden" name="orderId" value={order.id} />
@@ -136,8 +136,8 @@ export default async function OrderPage({
 
           {order.status === "paid" && (
             <div className="notice">
-              Payment received. The pharmacy has been told to pack your order — this page
-              updates itself as it moves.
+              Payment received. The pharmacy has been told to pack your order — this page updates
+              itself as it moves.
             </div>
           )}
         </section>
@@ -156,9 +156,7 @@ export default async function OrderPage({
           </ul>
           <div className="card-foot">
             <h3>Delivering to</h3>
-            <p className="small muted mb-0">
-              {merchant?.address ?? "Address on your account"}
-            </p>
+            <p className="small muted mb-0">{merchant?.address ?? "Address on your account"}</p>
             <p className="tiny muted mt-1 mb-0">
               Rider and live tracking appear once a rider claims the package.
             </p>
