@@ -4,13 +4,16 @@ frontend:
     preBuild:
       commands:
         - npm ci
+        # Presence only, never the value. This proves what the build was given,
+        # because Amplify's SSR compute does not pass env vars to the server.
+        - 'echo "config: session secret $(test -n "$MEDDELIBA_SESSION_SECRET" && echo set || echo missing), access code $(test -n "$MEDDELIBA_ACCESS_CODE" && echo set || echo missing)"'
     build:
       commands:
         - npm run build
   artifacts:
     baseDirectory: .next
     files:
-      - '**/*'
+      - "**/*"
   cache:
     paths:
       - node_modules/**/*

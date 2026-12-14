@@ -8,6 +8,22 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+
+  /**
+   * Amplify Hosting's SSR compute does not hand the branch's environment
+   * variables to the running server, so the two values the app cannot start
+   * without are baked in under separate names at build time. `lib/config.ts`
+   * still prefers a real runtime value, which keeps local development and any
+   * host that does inject env vars working unchanged.
+   *
+   * These names are deliberately different from the runtime ones: Next replaces
+   * `process.env.<name>` wherever `<name>` appears in this map, so reusing the
+   * runtime name would freeze the value and defeat the fallback.
+   */
+  env: {
+    MEDDELIBA_BAKED_SESSION_SECRET: process.env.MEDDELIBA_SESSION_SECRET ?? "",
+    MEDDELIBA_BAKED_ACCESS_CODE: process.env.MEDDELIBA_ACCESS_CODE ?? "",
+  },
   experimental: {
     serverActions: {
       bodySizeLimit: "5mb",

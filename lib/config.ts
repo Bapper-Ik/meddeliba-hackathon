@@ -36,12 +36,31 @@ const envSchema = z.object({
 
 export type AppConfig = z.infer<typeof envSchema>;
 
+/**
+ * Values inlined at build time by `next.config.ts`. Only used when the runtime
+ * does not provide the real variable — see the comment in that file.
+ */
+const baked = {
+  MEDDELIBA_SESSION_SECRET: process.env.MEDDELIBA_BAKED_SESSION_SECRET,
+  MEDDELIBA_ACCESS_CODE: process.env.MEDDELIBA_BAKED_ACCESS_CODE,
+};
+
 let cached: AppConfig | null = null;
+
+function runtimeEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    MEDDELIBA_SESSION_SECRET:
+      process.env.MEDDELIBA_SESSION_SECRET || baked.MEDDELIBA_SESSION_SECRET || undefined,
+    MEDDELIBA_ACCESS_CODE:
+      process.env.MEDDELIBA_ACCESS_CODE || baked.MEDDELIBA_ACCESS_CODE || undefined,
+  };
+}
 
 export function config(): AppConfig {
   if (cached) return cached;
 
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = envSchema.safeParse(runtimeEnv());
   if (!parsed.success) {
     const detail = parsed.error.issues
       .map((issue) => `${issue.path.join(".") || "env"}: ${issue.message}`)
