@@ -14,11 +14,11 @@ export default async function ReviewPrescriptionPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const prescription = getPrescription(id);
+  const prescription = await getPrescription(id);
   if (!prescription) notFound();
 
-  const items = listPrescriptionItems(prescription.id);
-  const pending = pendingItemCount(prescription.id);
+  const items = await listPrescriptionItems(prescription.id);
+  const pending = await pendingItemCount(prescription.id);
 
   return (
     <div className="stack">

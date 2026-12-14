@@ -75,12 +75,17 @@ so a Service Quotas increase is rejected (`must provide a quota value greater th
 It needs a plan upgrade in AWS Settings or a Support case. Classic Amplify Hosting
 (`aws amplify`) does work, and the app targets it.
 
-### In-memory store, and what replaces it
+### DynamoDB persistence
 
-`lib/store.ts` is an in-memory implementation with the exact signatures the persistence layer
-needs. That is what makes the demo instant and observable. It is **not** deployable as-is:
-Amplify SSR runs on Lambda, where two requests may hit different instances. The deployment
-step replaces `lib/store.ts` bodies with DynamoDB operations; every call site stays the same.
+Amplify SSR runs on compute that may serve two requests from different instances, so no state
+is kept in process memory. `lib/dynamo.ts` is a small dependency-free DynamoDB client (reusing
+`lib/aws/sigv4.ts`), and `lib/store.ts` stores every entity as one item in a single table:
+generic `pk`/`sk` keys, an entity type tag, and the record serialised as JSON. That avoids an
+attribute marshaller and keeps the data shape identical to `lib/types.ts`.
+
+Index rows (`item_index`, `offer_index`, `merchant_inbox`, `merchant_order`, `patient_order`,
+`courier_order`) turn each screen's lookup into a single query. Fan-out writes run in parallel
+so a request reaching six stores costs about two round trips, not twelve.
 
 ## Data model (draft)
 
@@ -148,7 +153,7 @@ push notifications, multi-city logistics, in-app chat with the store.
 - [x] GitHub-ready repo with README
 - [ ] Amplify Hosting deployment (Gen 3 blocked: project quota for apps is 0)
 - [ ] Public live URL
-- [ ] DynamoDB persistence (in-memory store today)
+- [x] DynamoDB persistence verified end to end against the live table
 - [ ] Bedrock model access form submitted (sample mode until then)
 - [ ] Demo video, under 3 minutes
 - [ ] Article, 500+ words

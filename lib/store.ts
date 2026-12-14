@@ -1,5 +1,14 @@
 import seedNetwork from "@/data/seed-network.json";
 import { DELIVERY_FEE_NGN, summariseOffer } from "./offers";
+import { matchDrug } from "./catalogue";
+import {
+  deleteByType,
+  getItem,
+  key,
+  putItem,
+  queryPk,
+  scanType,
+} from "./dynamo";
 import type {
   Courier,
   Delivery,
@@ -19,19 +28,18 @@ import type {
   RequestRecipient,
   SourcingRequest,
 } from "./types";
-import { matchDrug } from "./catalogue";
 
 /**
- * In-memory implementation of the medDeliba data layer.
+ * Data access for medDeliba, backed by DynamoDB.
  *
- * The demo runs entirely off this, which keeps the whole flow — upload, fan-out,
- * offers, checkout, packing, delivery — observable without a database. Every
- * function here is the signature the Postgres implementation should satisfy:
- * swap the bodies, keep the calls, and the pages do not change.
- *
- * State lives on `globalThis` so the Next.js dev server's hot reload does not
- * wipe a demo halfway through.
+ * The demo runs on Amplify's SSR compute, where each request may land on a
+ * different Lambda instance. State therefore cannot live in memory, and every
+ * function here is async. The page and action call sites are the only consumers,
+ * so the storage shape stays behind this file.
  */
+
+export const DEMO_PATIENT_ID = "patient-demo";
+export const REQUEST_TTL_MINUTES = 15;
 
 /* -------------------------------------------------------------------------- */
 /* Seed                                                                        */
@@ -57,35 +65,45 @@ interface SeedCourier {
   online: boolean;
 }
 
-interface Db {
-  merchants: Merchant[];
-  couriers: Courier[];
-  prescriptions: Prescription[];
-  items: PrescriptionItem[];
-  requests: SourcingRequest[];
-  recipients: RequestRecipient[];
-  offers: Offer[];
-  orders: Order[];
-  orderItems: OrderItem[];
-  events: OrderEvent[];
-  deliveries: Delivery[];
-}
-
 const SEED = seedNetwork as {
   merchants: SeedMerchant[];
   couriers: SeedCourier[];
 };
 
-/** Single demo patient until Amplify auth lands. */
-export const DEMO_PATIENT_ID = "patient-demo";
+function newId(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
 
-/** How long a store has to answer before the request stops collecting offers. */
-export const REQUEST_TTL_MINUTES = 15;
+function nowIso(): string {
+  return new Date().toISOString();
+}
 
-function seedDb(): Db {
-  return {
-    merchants: SEED.merchants.map((m, i) => ({
-      id: `mrc_${i + 1}`,
+/** Sortable key fragment so DynamoDB returns newest-first ranges correctly. */
+function stamp(iso: string): string {
+  return iso.replace(/[:.]/g, "-");
+}
+
+function pad(n: number): string {
+  return String(n).padStart(4, "0");
+}
+
+let seedChecked = false;
+
+/**
+ * Writes the demo network once. Idempotent, so concurrent cold starts are safe:
+ * the marker item is written last and each merchant write replaces itself.
+ */
+export async function ensureSeeded(): Promise<void> {
+  if (seedChecked) return;
+  const marker = await getItem<{ at: string }>("SYSTEM", "SEED");
+  if (marker) {
+    seedChecked = true;
+    return;
+  }
+
+  for (const [index, m] of SEED.merchants.entries()) {
+    const merchant: Merchant = {
+      id: `mrc_${index + 1}`,
       slug: m.slug,
       name: m.name,
       area: m.area,
@@ -96,69 +114,54 @@ function seedDb(): Db {
       closes: m.closes,
       online: m.online,
       verified: m.verified,
-    })),
-    couriers: SEED.couriers.map((c, i) => ({
-      id: `cur_${i + 1}`,
+    };
+    await putItem(key.merchant(merchant.id), "PROFILE", "merchant", merchant);
+  }
+
+  for (const [index, c] of SEED.couriers.entries()) {
+    const courier: Courier = {
+      id: `cur_${index + 1}`,
       slug: c.slug,
       name: c.name,
       vehicle: c.vehicle,
       online: c.online,
-    })),
-    prescriptions: [],
-    items: [],
-    requests: [],
-    recipients: [],
-    offers: [],
-    orders: [],
-    orderItems: [],
-    events: [],
-    deliveries: [],
-  };
-}
+    };
+    await putItem(key.courier(courier.id), "PROFILE", "courier", courier);
+  }
 
-const globalForDb = globalThis as unknown as { __meddelibaDb?: Db };
-
-function db(): Db {
-  if (!globalForDb.__meddelibaDb) globalForDb.__meddelibaDb = seedDb();
-  return globalForDb.__meddelibaDb;
-}
-
-/** Wipes all demo activity but keeps the seeded network. Used by the reset control. */
-export function resetDemoData(): void {
-  globalForDb.__meddelibaDb = seedDb();
-}
-
-function newId(prefix: string): string {
-  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function nowIso(): string {
-  return new Date().toISOString();
+  await putItem("SYSTEM", "SEED", "system", { at: nowIso() });
+  seedChecked = true;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Merchants and couriers                                                      */
 /* -------------------------------------------------------------------------- */
 
-export function listMerchants(): Merchant[] {
-  return [...db().merchants];
+export async function listMerchants(): Promise<Merchant[]> {
+  await ensureSeeded();
+  const merchants = await scanType<Merchant>("merchant");
+  return merchants.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-export function merchantById(id: Id): Merchant | null {
-  return db().merchants.find((m) => m.id === id) ?? null;
+export async function merchantById(id: Id): Promise<Merchant | null> {
+  return getItem<Merchant>(key.merchant(id), "PROFILE");
 }
 
-export function merchantBySlug(slug: string): Merchant | null {
-  return db().merchants.find((m) => m.slug === slug) ?? null;
+export async function merchantBySlug(slug: string): Promise<Merchant | null> {
+  const merchants = await listMerchants();
+  return merchants.find((m) => m.slug === slug) ?? null;
 }
 
-export function setMerchantOnline(merchantId: Id, online: boolean): void {
-  const m = db().merchants.find((x) => x.id === merchantId);
-  if (m) m.online = online;
+export async function setMerchantOnline(merchantId: Id, online: boolean): Promise<void> {
+  const merchant = await merchantById(merchantId);
+  if (!merchant) return;
+  merchant.online = online;
+  await putItem(key.merchant(merchantId), "PROFILE", "merchant", merchant);
 }
 
-export function listCouriers(): Courier[] {
-  return [...db().couriers];
+export async function listCouriers(): Promise<Courier[]> {
+  await ensureSeeded();
+  return scanType<Courier>("courier");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -174,17 +177,12 @@ export interface ExtractionInput {
   items: ExtractedLine[];
 }
 
-/**
- * Stores the scan and its extracted lines. Each line is matched against the
- * catalogue here, once, so every later screen compares the same drug ids.
- */
-export function createPrescription(params: {
+export async function createPrescription(params: {
   patientId?: Id;
   imageUrl: string;
   extraction: ExtractionInput;
   extractionMode?: "bedrock" | "fixture";
-}): Prescription {
-  const store = db();
+}): Promise<Prescription> {
   const prescription: Prescription = {
     id: newId("rx"),
     patientId: params.patientId ?? DEMO_PATIENT_ID,
@@ -198,9 +196,9 @@ export function createPrescription(params: {
     notes: params.extraction.notes,
     createdAt: nowIso(),
   };
-  store.prescriptions.push(prescription);
+  await putItem(key.prescription(prescription.id), "META", "prescription", prescription);
 
-  params.extraction.items.forEach((line, index) => {
+  for (const [index, line] of params.extraction.items.entries()) {
     const match = matchDrug({
       name: line.name,
       strength: line.strength,
@@ -218,31 +216,56 @@ export function createPrescription(params: {
       dosage: line.dosage,
       confidence: line.confidence,
       drugId: match.drug?.id ?? null,
-      // Auto-confirm only confident, matched lines; the rest need the patient.
       confirmed: line.confidence >= 0.6 && match.drug !== null,
     };
-    store.items.push(item);
-  });
+    await putItem(
+      key.prescription(prescription.id),
+      `ITEM#${pad(item.lineNo)}`,
+      "prescription_item",
+      item,
+    );
+    // Index so a line can be corrected from its own id without scanning.
+    await putItem(`ITEM#${item.id}`, "OWNER", "item_index", {
+      prescriptionId: prescription.id,
+      lineNo: item.lineNo,
+    });
+  }
 
   return prescription;
 }
 
-export function getPrescription(id: Id): Prescription | null {
-  return db().prescriptions.find((p) => p.id === id) ?? null;
+export async function getPrescription(id: Id): Promise<Prescription | null> {
+  return getItem<Prescription>(key.prescription(id), "META");
 }
 
-export function listPrescriptionItems(prescriptionId: Id): PrescriptionItem[] {
-  return db()
-    .items.filter((i) => i.prescriptionId === prescriptionId)
-    .sort((a, b) => a.lineNo - b.lineNo);
+export async function listPrescriptionItems(
+  prescriptionId: Id,
+): Promise<PrescriptionItem[]> {
+  const items = await queryPk<PrescriptionItem>(
+    key.prescription(prescriptionId),
+    "ITEM#",
+  );
+  return items.sort((a, b) => a.lineNo - b.lineNo);
 }
 
-/** Applies the patient's correction to a line and marks it confirmed. */
-export function confirmItem(
+export async function confirmItem(
   itemId: Id,
-  patch: { name?: string; strength?: string | null; quantity?: number | null; drugId?: string | null },
-): PrescriptionItem | null {
-  const item = db().items.find((i) => i.id === itemId);
+  patch: {
+    name?: string;
+    strength?: string | null;
+    quantity?: number | null;
+    drugId?: string | null;
+  },
+): Promise<PrescriptionItem | null> {
+  const index = await getItem<{ prescriptionId: string; lineNo: number }>(
+    `ITEM#${itemId}`,
+    "OWNER",
+  );
+  if (!index) return null;
+  const item = await getItem<PrescriptionItem>(
+    key.prescription(index.prescriptionId),
+    `ITEM#${pad(index.lineNo)}`,
+  );
   if (!item) return null;
 
   if (patch.name !== undefined) item.name = patch.name;
@@ -257,30 +280,30 @@ export function confirmItem(
   }
 
   item.confirmed = true;
+  await putItem(
+    key.prescription(item.prescriptionId),
+    `ITEM#${pad(item.lineNo)}`,
+    "prescription_item",
+    item,
+  );
   return item;
 }
 
-export function pendingItemCount(prescriptionId: Id): number {
-  return listPrescriptionItems(prescriptionId).filter((i) => !i.confirmed).length;
+export async function pendingItemCount(prescriptionId: Id): Promise<number> {
+  const items = await listPrescriptionItems(prescriptionId);
+  return items.filter((i) => !i.confirmed).length;
 }
 
 /* -------------------------------------------------------------------------- */
 /* Sourcing requests                                                           */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Fans the prescription out to every online store the platform knows about.
- *
- * Order of notification is proximity-first in production. The demo network is
- * small enough that every online store is reached, which is what the seeded
- * data is sized for.
- */
-export function createSourcingRequest(params: {
+export async function createSourcingRequest(params: {
   prescriptionId: Id;
   radiusKm?: number;
-}): SourcingRequest {
-  const store = db();
-  const prescription = getPrescription(params.prescriptionId);
+}): Promise<SourcingRequest> {
+  await ensureSeeded();
+  const prescription = await getPrescription(params.prescriptionId);
   if (!prescription) throw new Error("Prescription not found");
 
   const created = new Date();
@@ -293,54 +316,79 @@ export function createSourcingRequest(params: {
     createdAt: created.toISOString(),
     expiresAt: new Date(created.getTime() + REQUEST_TTL_MINUTES * 60_000).toISOString(),
   };
-  store.requests.push(request);
+  await putItem(key.request(request.id), "META", "request", request);
+
   prescription.status = "broadcast";
+  await putItem(key.prescription(prescription.id), "META", "prescription", prescription);
 
-  for (const merchant of store.merchants) {
-    if (!merchant.online) continue;
-    store.recipients.push({
-      id: newId("rcp"),
-      requestId: request.id,
-      merchantId: merchant.id,
-      state: "notified",
-      notifiedAt: nowIso(),
-      respondedAt: null,
-    });
-  }
+  const merchants = await listMerchants();
+  const notifiedAt = nowIso();
 
-  return request;
-}
-
-export function getRequest(id: Id): SourcingRequest | null {
-  const request = db().requests.find((r) => r.id === id) ?? null;
-  if (!request) return null;
-  if (
-    request.status === "collecting" &&
-    new Date(request.expiresAt).getTime() < Date.now()
-  ) {
-    request.status = "expired";
-  }
-  return request;
-}
-
-export function listRecipients(requestId: Id): RequestRecipient[] {
-  return db().recipients.filter((r) => r.requestId === requestId);
-}
-
-export function recipientFor(requestId: Id, merchantId: Id): RequestRecipient | null {
-  return (
-    db().recipients.find(
-      (r) => r.requestId === requestId && r.merchantId === merchantId,
-    ) ?? null
+  // Fan out in parallel: each store needs two independent writes, and a demo
+  // request reaching six stores should not cost twelve round trips in series.
+  await Promise.all(
+    merchants
+      .filter((merchant) => merchant.online)
+      .map(async (merchant) => {
+        const recipient: RequestRecipient = {
+          id: newId("rcp"),
+          requestId: request.id,
+          merchantId: merchant.id,
+          state: "notified",
+          notifiedAt,
+          respondedAt: null,
+        };
+        await putItem(
+          key.request(request.id),
+          `RCPT#${merchant.id}`,
+          "recipient",
+          recipient,
+        );
+        // Denormalised inbox row so a store can list its requests in one query.
+        await putItem(
+          key.merchant(merchant.id),
+          `REQ#${stamp(request.createdAt)}#${request.id}`,
+          "merchant_inbox",
+          { requestId: request.id, createdAt: request.createdAt },
+        );
+      }),
   );
+
+  return request;
 }
 
-export function markRecipientViewed(requestId: Id, merchantId: Id): void {
-  const recipient = recipientFor(requestId, merchantId);
-  if (recipient && recipient.state === "notified") recipient.state = "viewed";
+export async function getRequest(id: Id): Promise<SourcingRequest | null> {
+  const request = await getItem<SourcingRequest>(key.request(id), "META");
+  if (!request) return null;
+
+  if (request.status === "collecting" && new Date(request.expiresAt).getTime() < Date.now()) {
+    request.status = "expired";
+    await putItem(key.request(id), "META", "request", request);
+  }
+  return request;
 }
 
-/** The merchant inbox: every request routed to this store, newest first. */
+export async function listRecipients(requestId: Id): Promise<RequestRecipient[]> {
+  return queryPk<RequestRecipient>(key.request(requestId), "RCPT#");
+}
+
+export async function recipientFor(
+  requestId: Id,
+  merchantId: Id,
+): Promise<RequestRecipient | null> {
+  return getItem<RequestRecipient>(key.request(requestId), `RCPT#${merchantId}`);
+}
+
+export async function markRecipientViewed(
+  requestId: Id,
+  merchantId: Id,
+): Promise<void> {
+  const recipient = await recipientFor(requestId, merchantId);
+  if (!recipient || recipient.state !== "notified") return;
+  recipient.state = "viewed";
+  await putItem(key.request(requestId), `RCPT#${merchantId}`, "recipient", recipient);
+}
+
 export interface InboxEntry {
   request: SourcingRequest;
   prescription: Prescription;
@@ -349,27 +397,31 @@ export interface InboxEntry {
   hasOffer: boolean;
 }
 
-export function inboxForMerchant(merchantId: Id): InboxEntry[] {
-  const store = db();
-  const entries: InboxEntry[] = [];
+export async function inboxForMerchant(merchantId: Id): Promise<InboxEntry[]> {
+  const rows = await queryPk<{ requestId: string }>(key.merchant(merchantId), "REQ#");
 
-  for (const recipient of store.recipients) {
-    if (recipient.merchantId !== merchantId) continue;
-    const request = getRequest(recipient.requestId);
-    if (!request) continue;
-    const prescription = getPrescription(request.prescriptionId);
-    if (!prescription) continue;
-    entries.push({
-      request,
-      prescription,
-      items: listPrescriptionItems(prescription.id),
-      recipient,
-      hasOffer: store.offers.some(
-        (o) => o.requestId === request.id && o.merchantId === merchantId,
-      ),
-    });
-  }
+  const loaded = await Promise.all(
+    rows.map(async (row): Promise<InboxEntry | null> => {
+      const request = await getRequest(row.requestId);
+      if (!request) return null;
+      const [prescription, recipient, offer] = await Promise.all([
+        getPrescription(request.prescriptionId),
+        recipientFor(request.id, merchantId),
+        getItem<Offer>(key.request(request.id), `OFFER#${merchantId}`),
+      ]);
+      if (!prescription || !recipient) return null;
 
+      return {
+        request,
+        prescription,
+        items: await listPrescriptionItems(prescription.id),
+        recipient,
+        hasOffer: Boolean(offer),
+      };
+    }),
+  );
+
+  const entries = loaded.filter((entry): entry is InboxEntry => entry !== null);
   return entries.sort(
     (a, b) =>
       new Date(b.request.createdAt).getTime() - new Date(a.request.createdAt).getTime(),
@@ -380,15 +432,15 @@ export function inboxForMerchant(merchantId: Id): InboxEntry[] {
 /* Offers                                                                      */
 /* -------------------------------------------------------------------------- */
 
-export function submitOffer(params: {
+export async function submitOffer(params: {
   requestId: Id;
   merchantId: Id;
   lines: OfferLine[];
   note?: string | null;
-}): Offer {
-  const store = db();
-  const existing = store.offers.find(
-    (o) => o.requestId === params.requestId && o.merchantId === params.merchantId,
+}): Promise<Offer> {
+  const existing = await getItem<Offer>(
+    key.request(params.requestId),
+    `OFFER#${params.merchantId}`,
   );
 
   const offer: Offer = existing ?? {
@@ -403,54 +455,79 @@ export function submitOffer(params: {
   offer.lines = params.lines;
   offer.note = params.note ?? null;
   offer.createdAt = nowIso();
-  if (!existing) store.offers.push(offer);
 
-  const recipient = recipientFor(params.requestId, params.merchantId);
+  await putItem(
+    key.request(params.requestId),
+    `OFFER#${params.merchantId}`,
+    "offer",
+    offer,
+  );
+
+  // Index so checkout can go from an offer id straight to its request.
+  await putItem(key.offer(offer.id), "OWNER", "offer_index", {
+    requestId: params.requestId,
+    merchantId: params.merchantId,
+  });
+
+  const recipient = await recipientFor(params.requestId, params.merchantId);
   if (recipient) {
     recipient.state = "responded";
     recipient.respondedAt = nowIso();
+    await putItem(
+      key.request(params.requestId),
+      `RCPT#${params.merchantId}`,
+      "recipient",
+      recipient,
+    );
   }
 
   return offer;
 }
 
-export function listOfferSummaries(requestId: Id): OfferSummary[] {
-  const store = db();
-  const request = getRequest(requestId);
+export async function listOfferSummaries(requestId: Id): Promise<OfferSummary[]> {
+  const request = await getRequest(requestId);
   if (!request) return [];
-  const items = listPrescriptionItems(request.prescriptionId);
 
-  const summaries: OfferSummary[] = [];
-  for (const offer of store.offers) {
-    if (offer.requestId !== requestId) continue;
-    const merchant = merchantById(offer.merchantId);
-    if (!merchant) continue;
-    summaries.push(summariseOffer(offer, merchant, items));
-  }
-  return summaries;
+  const [items, offers] = await Promise.all([
+    listPrescriptionItems(request.prescriptionId),
+    queryPk<Offer>(key.request(requestId), "OFFER#"),
+  ]);
+
+  const summaries = await Promise.all(
+    offers.map(async (offer) => {
+      const merchant = await merchantById(offer.merchantId);
+      return merchant ? summariseOffer(offer, merchant, items) : null;
+    }),
+  );
+  return summaries.filter((summary): summary is OfferSummary => summary !== null);
 }
 
 /* -------------------------------------------------------------------------- */
 /* Orders                                                                      */
 /* -------------------------------------------------------------------------- */
 
-/**
- * Builds the basket from the lines the chosen store said it has. Payment comes
- * next; nothing is reserved until the order is paid.
- */
-export function createOrder(params: {
+export async function createOrder(params: {
   offerId: Id;
   patientId?: Id;
-}): Order {
-  const store = db();
-  const offer = store.offers.find((o) => o.id === params.offerId);
-  if (!offer) throw new Error("Offer not found");
+}): Promise<Order> {
+  // Resolve the offer through its index rather than scanning every request.
+  const index = await getItem<{ requestId: string; merchantId: string }>(
+    key.offer(params.offerId),
+    "OWNER",
+  );
+  if (!index) throw new Error("Offer not found");
 
-  const request = getRequest(offer.requestId);
-  if (!request) throw new Error("Request not found");
+  const offer = await getItem<Offer>(
+    key.request(index.requestId),
+    `OFFER#${index.merchantId}`,
+  );
+  const request = await getRequest(index.requestId);
+  if (!offer || !request) throw new Error("Offer not found");
 
-  const items = listPrescriptionItems(request.prescriptionId);
-  const available = offer.lines.filter((l) => l.available && (l.unitPriceNgn ?? 0) > 0);
+  const items = await listPrescriptionItems(request.prescriptionId);
+  const available = offer.lines.filter(
+    (l) => l.available && (l.unitPriceNgn ?? 0) > 0,
+  );
 
   const order: Order = {
     id: newId("ord"),
@@ -466,16 +543,18 @@ export function createOrder(params: {
     deliveredAt: null,
     createdAt: nowIso(),
   };
-  store.orders.push(order);
 
   let total = 0;
-  for (const line of available) {
-    const item = items.find((i) => i.id === line.prescriptionItemId);
+  let line = 1;
+  const orderItems: OrderItem[] = [];
+  for (const offerLine of available) {
+    const item = items.find((i) => i.id === offerLine.prescriptionItemId);
     if (!item) continue;
-    const unitPrice = line.unitPriceNgn ?? 0;
-    const quantity = line.quantity || item.quantity || 1;
+    const unitPrice = offerLine.unitPriceNgn ?? 0;
+    const quantity = offerLine.quantity || item.quantity || 1;
     total += unitPrice * quantity;
-    store.orderItems.push({
+
+    orderItems.push({
       id: newId("oit"),
       orderId: order.id,
       prescriptionItemId: item.id,
@@ -484,51 +563,95 @@ export function createOrder(params: {
       quantity,
       unitPriceNgn: unitPrice,
     });
+    line += 1;
   }
+
+  await Promise.all(
+    orderItems.map((orderItem, index) =>
+      putItem(
+        key.order(order.id),
+        `ITEM#${pad(index + 1)}`,
+        "order_item",
+        orderItem,
+      ),
+    ),
+  );
 
   order.itemsTotalNgn = total;
   order.totalNgn = total + DELIVERY_FEE_NGN;
 
-  recordEvent(order, "system", "awaiting_payment", "Order created, waiting for payment.");
+  await putItem(key.order(order.id), "META", "order", order);
 
-  const prescription = getPrescription(request.prescriptionId);
-  if (prescription) prescription.status = "ordered";
+  // Index rows so both sides can list their orders with one query each.
+  await putItem(
+    key.patient(order.patientId),
+    `ORDER#${stamp(order.createdAt)}#${order.id}`,
+    "patient_order",
+    { orderId: order.id, createdAt: order.createdAt },
+  );
+  await putItem(
+    key.merchant(order.merchantId),
+    `ORDER#${stamp(order.createdAt)}#${order.id}`,
+    "merchant_order",
+    { orderId: order.id, createdAt: order.createdAt },
+  );
+
+  await recordEvent(order, "system", "awaiting_payment", "Order created, waiting for payment.");
+
+  const prescription = await getPrescription(request.prescriptionId);
+  if (prescription) {
+    prescription.status = "ordered";
+    await putItem(key.prescription(prescription.id), "META", "prescription", prescription);
+  }
 
   return order;
 }
 
-export function getOrder(id: Id): Order | null {
-  return db().orders.find((o) => o.id === id) ?? null;
+export async function getOrder(id: Id): Promise<Order | null> {
+  return getItem<Order>(key.order(id), "META");
 }
 
-export function listOrderItems(orderId: Id): OrderItem[] {
-  return db().orderItems.filter((i) => i.orderId === orderId);
+export async function listOrderItems(orderId: Id): Promise<OrderItem[]> {
+  return queryPk<OrderItem>(key.order(orderId), "ITEM#");
 }
 
-export function listOrderEvents(orderId: Id): OrderEvent[] {
-  return db()
-    .events.filter((e) => e.orderId === orderId)
-    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+export async function listOrderEvents(orderId: Id): Promise<OrderEvent[]> {
+  const events = await queryPk<OrderEvent>(key.order(orderId), "EVENT#");
+  return events.sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime(),
+  );
 }
 
-export function listOrdersForPatient(patientId: Id = DEMO_PATIENT_ID): Order[] {
-  return db()
-    .orders.filter((o) => o.patientId === patientId)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+export async function listOrdersForPatient(patientId: Id = DEMO_PATIENT_ID): Promise<Order[]> {
+  const rows = await queryPk<{ orderId: string }>(key.patient(patientId), "ORDER#");
+  const orders: Order[] = [];
+  for (const row of rows) {
+    const order = await getOrder(row.orderId);
+    if (order) orders.push(order);
+  }
+  return orders.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
 }
 
-export function listOrdersForMerchant(merchantId: Id): Order[] {
-  return db()
-    .orders.filter((o) => o.merchantId === merchantId)
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+export async function listOrdersForMerchant(merchantId: Id): Promise<Order[]> {
+  const rows = await queryPk<{ orderId: string }>(key.merchant(merchantId), "ORDER#");
+  const orders: Order[] = [];
+  for (const row of rows) {
+    const order = await getOrder(row.orderId);
+    if (order) orders.push(order);
+  }
+  return orders.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
 }
 
-function recordEvent(
+async function recordEvent(
   order: Order,
   actor: OrderEvent["actor"],
   status: OrderStatus,
   message: string,
-): OrderEvent {
+): Promise<OrderEvent> {
   const event: OrderEvent = {
     id: newId("evt"),
     orderId: order.id,
@@ -537,14 +660,15 @@ function recordEvent(
     message,
     createdAt: nowIso(),
   };
-  db().events.push(event);
+  await putItem(
+    key.order(order.id),
+    `EVENT#${stamp(event.createdAt)}#${event.id}`,
+    "order_event",
+    event,
+  );
   return event;
 }
 
-/**
- * The only way an order moves. Each transition is explicit so an invalid jump
- * (paid straight to delivered, say) is impossible to express.
- */
 const NEXT_STATUS: Partial<Record<OrderStatus, OrderStatus>> = {
   awaiting_payment: "paid",
   paid: "packing",
@@ -565,42 +689,51 @@ const TRANSITION_MESSAGE: Partial<Record<OrderStatus, string>> = {
   delivered: "Delivered. Please follow the dosage instructions on your prescription.",
 };
 
-export function advanceOrder(orderId: Id, actor: OrderEvent["actor"]): Order | null {
-  const order = getOrder(orderId);
+export async function advanceOrder(
+  orderId: Id,
+  actor: OrderEvent["actor"],
+): Promise<Order | null> {
+  const order = await getOrder(orderId);
   if (!order) return null;
 
   const next = NEXT_STATUS[order.status];
   if (!next) return order;
 
   order.status = next;
-  const stamp = nowIso();
-
-  if (next === "paid") order.paidAt = stamp;
-  if (next === "delivered") order.deliveredAt = stamp;
+  const at = nowIso();
+  if (next === "paid") order.paidAt = at;
+  if (next === "delivered") order.deliveredAt = at;
 
   if (next === "ready_for_pickup") {
-    const delivery = ensureDelivery(order.id);
-    delivery.claimedAt = null;
+    await ensureDelivery(order.id);
   }
   if (next === "picked_up") {
-    const delivery = ensureDelivery(order.id);
-    delivery.pickedUpAt = stamp;
+    const delivery = await ensureDelivery(order.id);
+    delivery.pickedUpAt = at;
+    await putItem(key.order(order.id), "DELIVERY", "delivery", delivery);
   }
   if (next === "delivered") {
-    const delivery = ensureDelivery(order.id);
-    delivery.deliveredAt = stamp;
+    const delivery = await ensureDelivery(order.id);
+    delivery.deliveredAt = at;
+    await putItem(key.order(order.id), "DELIVERY", "delivery", delivery);
   }
 
-  recordEvent(order, actor, next, TRANSITION_MESSAGE[next] ?? next.replace(/_/g, " "));
+  await putItem(key.order(order.id), "META", "order", order);
+  await recordEvent(order, actor, next, TRANSITION_MESSAGE[next] ?? next.replace(/_/g, " "));
   return order;
 }
 
-export function cancelOrder(orderId: Id, actor: OrderEvent["actor"] = "patient"): Order | null {
-  const order = getOrder(orderId);
+export async function cancelOrder(
+  orderId: Id,
+  actor: OrderEvent["actor"] = "patient",
+): Promise<Order | null> {
+  const order = await getOrder(orderId);
   if (!order) return null;
   if (order.status === "delivered" || order.status === "cancelled") return order;
+
   order.status = "cancelled";
-  recordEvent(order, actor, "cancelled", "Order cancelled.");
+  await putItem(key.order(order.id), "META", "order", order);
+  await recordEvent(order, actor, "cancelled", "Order cancelled.");
   return order;
 }
 
@@ -608,86 +741,131 @@ export function cancelOrder(orderId: Id, actor: OrderEvent["actor"] = "patient")
 /* Deliveries                                                                  */
 /* -------------------------------------------------------------------------- */
 
-function ensureDelivery(orderId: Id): Delivery {
-  const store = db();
-  let delivery = store.deliveries.find((d) => d.orderId === orderId);
-  if (!delivery) {
-    delivery = {
-      id: newId("dlv"),
-      orderId,
-      courierId: null,
-      claimedAt: null,
-      pickedUpAt: null,
-      deliveredAt: null,
-    };
-    store.deliveries.push(delivery);
-  }
+async function ensureDelivery(orderId: Id): Promise<Delivery> {
+  const existing = await getItem<Delivery>(key.order(orderId), "DELIVERY");
+  if (existing) return existing;
+
+  const delivery: Delivery = {
+    id: newId("dlv"),
+    orderId,
+    courierId: null,
+    claimedAt: null,
+    pickedUpAt: null,
+    deliveredAt: null,
+  };
+  await putItem(key.order(orderId), "DELIVERY", "delivery", delivery);
   return delivery;
 }
 
-export function getDelivery(orderId: Id): Delivery | null {
-  return db().deliveries.find((d) => d.orderId === orderId) ?? null;
+export async function getDelivery(orderId: Id): Promise<Delivery | null> {
+  return getItem<Delivery>(key.order(orderId), "DELIVERY");
 }
 
-/** Packages a rider can claim: paid, packed, and not yet assigned. */
 export interface AvailablePackage {
   order: Order;
   merchant: Merchant;
   itemCount: number;
 }
 
-export function listAvailablePackages(): AvailablePackage[] {
-  const store = db();
-  const results: AvailablePackage[] = [];
-  for (const order of store.orders) {
-    if (order.status !== "ready_for_pickup") continue;
-    const merchant = merchantById(order.merchantId);
-    if (!merchant) continue;
-    results.push({
-      order,
-      merchant,
-      itemCount: listOrderItems(order.id).length,
-    });
-  }
-  return results.sort(
+export async function listAvailablePackages(): Promise<AvailablePackage[]> {
+  const orders = await scanType<Order>("order");
+
+  const results = await Promise.all(
+    orders
+      .filter((order) => order.status === "ready_for_pickup")
+      .map(async (order) => {
+        const [merchant, items] = await Promise.all([
+          merchantById(order.merchantId),
+          listOrderItems(order.id),
+        ]);
+        return merchant
+          ? { order, merchant, itemCount: items.length }
+          : null;
+      }),
+  );
+
+  return results
+    .filter((entry): entry is AvailablePackage => entry !== null)
+    .sort(
     (a, b) => new Date(a.order.createdAt).getTime() - new Date(b.order.createdAt).getTime(),
   );
 }
 
-export function claimDelivery(orderId: Id, courierId: Id): Order | null {
-  const order = getOrder(orderId);
+export async function claimDelivery(orderId: Id, courierId: Id): Promise<Order | null> {
+  const order = await getOrder(orderId);
   if (!order || order.status !== "ready_for_pickup") return order ?? null;
 
-  const delivery = ensureDelivery(orderId);
+  const delivery = await ensureDelivery(orderId);
   delivery.courierId = courierId;
   delivery.claimedAt = nowIso();
+  await putItem(key.order(orderId), "DELIVERY", "delivery", delivery);
 
   order.status = "assigned";
-  recordEvent(order, "courier", "assigned", "A rider has claimed your package.");
+  await putItem(key.order(orderId), "META", "order", order);
+  await recordEvent(order, "courier", "assigned", "A rider has claimed your package.");
+
+  await putItem(
+    key.courier(courierId),
+    `ORDER#${stamp(order.createdAt)}#${order.id}`,
+    "courier_order",
+    { orderId: order.id, createdAt: order.createdAt },
+  );
+
   return order;
 }
 
-export function deliveriesForCourier(courierId: Id): Order[] {
-  const store = db();
-  const orderIds = new Set(
-    store.deliveries.filter((d) => d.courierId === courierId).map((d) => d.orderId),
+export async function deliveriesForCourier(courierId: Id): Promise<Order[]> {
+  const rows = await queryPk<{ orderId: string }>(key.courier(courierId), "ORDER#");
+  const orders: Order[] = [];
+  for (const row of rows) {
+    const order = await getOrder(row.orderId);
+    if (order) orders.push(order);
+  }
+  return orders.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
-  return store.orders
-    .filter((o) => orderIds.has(o.id))
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 /* -------------------------------------------------------------------------- */
 /* Demo helpers                                                                */
 /* -------------------------------------------------------------------------- */
 
-/** Snapshot for the merchant dashboard header. */
-export function merchantStats(merchantId: Id) {
-  const orders = listOrdersForMerchant(merchantId);
+export async function merchantStats(merchantId: Id) {
+  const inbox = await inboxForMerchant(merchantId);
+  const orders = await listOrdersForMerchant(merchantId);
   return {
-    incoming: inboxForMerchant(merchantId).filter((e) => !e.hasOffer && e.request.status === "collecting")
-      .length,
+    incoming: inbox.filter(
+      (e) => !e.hasOffer && e.request.status === "collecting",
+    ).length,
     toPack: orders.filter((o) => o.status === "paid" || o.status === "packing").length,
     delivered: orders.filter((o) => o.status === "delivered").length,
   };
+}
+
+/** Clears demo activity while leaving the seeded network in place. */
+export async function resetDemoData(): Promise<void> {
+  const types = [
+    "prescription",
+    "prescription_item",
+    "request",
+    "recipient",
+    "offer",
+    "order",
+    "order_item",
+    "order_event",
+    "delivery",
+    "merchant_inbox",
+    "merchant_order",
+    "patient_order",
+    "courier_order",
+  ] as const;
+
+  for (const type of types) {
+    await deleteByType(type);
+  }
+  await deleteByType("item_index");
+  await deleteByType("offer_index");
+
+  seedChecked = false;
+  await ensureSeeded();
 }

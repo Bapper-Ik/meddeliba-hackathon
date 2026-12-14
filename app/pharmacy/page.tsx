@@ -5,8 +5,20 @@ import { inboxForMerchant, listMerchants, listOrdersForMerchant } from "@/lib/st
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
 
-export default function PharmacyIndexPage() {
-  const merchants = listMerchants();
+export default async function PharmacyIndexPage() {
+  const merchants = await listMerchants();
+  const cards = await Promise.all(
+    merchants.map(async (merchant) => {
+      const inbox = await inboxForMerchant(merchant.id);
+      const orders = await listOrdersForMerchant(merchant.id);
+      return {
+        merchant,
+        waiting: inbox.filter((e) => !e.hasOffer && e.request.status === "collecting").length,
+        toPack: orders.filter((o) => o.status === "paid" || o.status === "packing").length,
+        orderCount: orders.length,
+      };
+    }),
+  );
 
   return (
     <div className="stack">
@@ -25,12 +37,7 @@ export default function PharmacyIndexPage() {
       </div>
 
       <div className="grid grid-2">
-        {merchants.map((merchant) => {
-          const inbox = inboxForMerchant(merchant.id);
-          const waiting = inbox.filter((e) => !e.hasOffer && e.request.status === "collecting");
-          const orders = listOrdersForMerchant(merchant.id);
-          const toPack = orders.filter((o) => o.status === "paid" || o.status === "packing");
-
+        {cards.map(({ merchant, waiting, toPack, orderCount }) => {
           return (
             <article className="card" key={merchant.id}>
               <div className="card-head">
@@ -47,11 +54,11 @@ export default function PharmacyIndexPage() {
               </div>
 
               <div className="row" style={{ gap: 8 }}>
-                <span className={`badge ${waiting.length > 0 ? "warn" : ""}`}>
-                  {waiting.length} to answer
+                <span className={`badge ${waiting > 0 ? "warn" : ""}`}>
+                  {waiting} to answer
                 </span>
-                <span className="badge">{toPack.length} to pack</span>
-                <span className="badge">{orders.length} orders</span>
+                <span className="badge">{toPack} to pack</span>
+                <span className="badge">{orderCount} orders</span>
               </div>
 
               <div className="card-foot between">

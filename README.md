@@ -84,7 +84,7 @@ The full flow runs end to end, verified in a browser:
 - [x] Checkout, simulated payment, pharmacy packing queue
 - [x] Rider package claim and status updates
 - [x] Patient timeline: 8 events from order created to delivered
-- [ ] DynamoDB persistence (in-memory store today)
+- [x] DynamoDB persistence (`lib/dynamo.ts` + `lib/store.ts`), verified end to end against a real table
 - [ ] Deployed to AWS Amplify Hosting
 - [ ] Bedrock model access (see below)
 
@@ -105,13 +105,32 @@ what the deployment targets.
 
 ## Running locally
 
-Requires Node.js 22+ and AWS credentials for the `meddeliba` profile (or `AWS_PROFILE`).
+Requires Node.js 22+, AWS credentials for the `meddeliba` profile (or `AWS_PROFILE`), and the
+DynamoDB table described below.
 
 ```bash
 npm install
 npm run build
 npm start          # http://localhost:3000
 ```
+
+### The DynamoDB table
+
+The whole app stores into one table, `meddeliba`, with a generic `pk`/`sk` key and the record
+kept as a JSON string in `d`. Create it once:
+
+```bash
+aws dynamodb create-table \
+  --table-name meddeliba \
+  --attribute-definitions AttributeName=pk,AttributeType=S AttributeName=sk,AttributeType=S \
+  --key-schema AttributeName=pk,KeyType=HASH AttributeName=sk,KeyType=RANGE \
+  --billing-mode PAY_PER_REQUEST
+```
+
+Set `MEDDELIBA_TABLE` to use a different table name. The demo network (six pharmacies, three
+riders) seeds itself on first request. Locally, credentials come from the environment, a static
+profile in `~/.aws/credentials`, or `aws configure export-credentials` when the profile was
+created with `aws login`.
 
 The optional `@next/swc-linux-x64-gnu` binary is installed by npm normally; on a very slow
 network it can be fetched separately and extracted into `node_modules/@next/swc-linux-x64-gnu`.

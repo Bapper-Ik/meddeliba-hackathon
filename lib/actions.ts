@@ -86,7 +86,7 @@ export async function uploadPrescriptionAction(formData: FormData): Promise<void
     );
   }
 
-  const prescription = createPrescription({
+  const prescription = await createPrescription({
     patientId: DEMO_PATIENT_ID,
     imageUrl,
     extraction,
@@ -104,7 +104,7 @@ export async function confirmLineAction(formData: FormData): Promise<void> {
   const strength = String(formData.get("strength") ?? "").trim();
 
   if (itemId) {
-    confirmItem(itemId, {
+    await confirmItem(itemId, {
       name: name || undefined,
       strength: strength || null,
     });
@@ -121,11 +121,11 @@ export async function broadcastAction(formData: FormData): Promise<void> {
   const prescriptionId = String(formData.get("prescriptionId") ?? "");
   if (!prescriptionId) throw new Error("Missing prescription");
 
-  if (pendingItemCount(prescriptionId) > 0) {
+  if ((await pendingItemCount(prescriptionId)) > 0) {
     throw new Error("Confirm every flagged line before sending the request.");
   }
 
-  const request = createSourcingRequest({ prescriptionId });
+  const request = await createSourcingRequest({ prescriptionId });
   redirect(`/requests/${request.id}`);
 }
 
@@ -133,7 +133,7 @@ export async function broadcastAction(formData: FormData): Promise<void> {
 export async function submitOfferAction(formData: FormData): Promise<void> {
   const requestId = String(formData.get("requestId") ?? "");
   const merchantSlug = String(formData.get("merchantSlug") ?? "");
-  const merchant = merchantBySlug(merchantSlug);
+  const merchant = await merchantBySlug(merchantSlug);
   if (!merchant) throw new Error("Unknown merchant");
 
   const itemIds = formData.getAll("itemId").map(String);
@@ -149,7 +149,7 @@ export async function submitOfferAction(formData: FormData): Promise<void> {
     };
   });
 
-  submitOffer({
+  await submitOffer({
     requestId,
     merchantId: merchant.id,
     lines,
@@ -164,7 +164,7 @@ export async function chooseOfferAction(formData: FormData): Promise<void> {
   const offerId = String(formData.get("offerId") ?? "");
   if (!offerId) throw new Error("Missing offer");
 
-  const order = createOrder({ offerId });
+  const order = await createOrder({ offerId });
   redirect(`/orders/${order.id}`);
 }
 
@@ -172,7 +172,7 @@ export async function chooseOfferAction(formData: FormData): Promise<void> {
 export async function payOrderAction(formData: FormData): Promise<void> {
   const orderId = String(formData.get("orderId") ?? "");
   if (!orderId) throw new Error("Missing order");
-  advanceOrder(orderId, "patient");
+  await advanceOrder(orderId, "patient");
   revalidatePath(`/orders/${orderId}`);
 }
 
@@ -183,7 +183,7 @@ export async function advanceOrderAction(formData: FormData): Promise<void> {
   const back = String(formData.get("back") ?? "/orders");
   if (!orderId) throw new Error("Missing order");
 
-  advanceOrder(orderId, actor);
+  await advanceOrder(orderId, actor);
   revalidatePath(back);
   revalidatePath(`/orders/${orderId}`);
 }
@@ -191,10 +191,10 @@ export async function advanceOrderAction(formData: FormData): Promise<void> {
 /** Merchant flips themselves online or offline. */
 export async function toggleOnlineAction(formData: FormData): Promise<void> {
   const merchantSlug = String(formData.get("merchantSlug") ?? "");
-  const merchant = merchantBySlug(merchantSlug);
+  const merchant = await merchantBySlug(merchantSlug);
   if (!merchant) throw new Error("Unknown merchant");
 
-  setMerchantOnline(merchant.id, !merchant.online);
+  await setMerchantOnline(merchant.id, !merchant.online);
   revalidatePath("/pharmacy");
   revalidatePath(`/pharmacy/${merchantSlug}`);
 }
@@ -206,6 +206,6 @@ export async function claimDeliveryAction(formData: FormData): Promise<void> {
   const courierId = courierSlug === "courier-nneka" ? "cur_2" : "cur_1";
   if (!orderId) throw new Error("Missing order");
 
-  claimDelivery(orderId, courierId);
+  await claimDelivery(orderId, courierId);
   revalidatePath("/courier");
 }

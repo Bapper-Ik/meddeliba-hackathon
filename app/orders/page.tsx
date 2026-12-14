@@ -5,8 +5,15 @@ import { listOrderItems, listOrdersForPatient, merchantById } from "@/lib/store"
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
 
-export default function OrdersPage() {
-  const orders = listOrdersForPatient();
+export default async function OrdersPage() {
+  const orders = await listOrdersForPatient();
+  const rows = await Promise.all(
+    orders.map(async (order) => ({
+      order,
+      merchant: await merchantById(order.merchantId),
+      itemCount: (await listOrderItems(order.id)).length,
+    })),
+  );
 
   return (
     <div className="stack">
@@ -43,9 +50,7 @@ export default function OrdersPage() {
               </tr>
             </thead>
             <tbody>
-              {orders.map((order) => {
-                const merchant = merchantById(order.merchantId);
-                const items = listOrderItems(order.id);
+              {rows.map(({ order, merchant, itemCount }) => {
                 return (
                   <tr key={order.id}>
                     <td className="mono tiny">{order.id}</td>
@@ -53,7 +58,7 @@ export default function OrdersPage() {
                       {merchant?.name ?? "—"}
                       <div className="tiny muted">{merchant?.area}</div>
                     </td>
-                    <td className="small">{items.length}</td>
+                    <td className="small">{itemCount}</td>
                     <td>
                       <span
                         className={`badge ${

@@ -19,17 +19,29 @@ export default async function RequestPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const request = getRequest(id);
+  const request = await getRequest(id);
   if (!request) notFound();
 
-  const prescription = getPrescription(request.prescriptionId);
+  const prescription = await getPrescription(request.prescriptionId);
   if (!prescription) notFound();
 
-  const items = listPrescriptionItems(prescription.id);
-  const recipients = listRecipients(request.id);
-  const offers = rankOffers(listOfferSummaries(request.id));
+  const items = await listPrescriptionItems(prescription.id);
+  const recipients = await listRecipients(request.id);
+  const offers = rankOffers(await listOfferSummaries(request.id));
   const bestId = offers[0]?.offer.id;
   const responded = recipients.filter((r) => r.state === "responded").length;
+
+  // Resolve store names for the "notified" list up front; the map is async now.
+  const recipientBadges = (
+    await Promise.all(
+      recipients.map(async (recipient) => {
+        const merchant = await merchantById(recipient.merchantId);
+        return merchant
+          ? { id: recipient.id, name: merchant.name, area: merchant.area }
+          : null;
+      }),
+    )
+  ).filter((entry): entry is { id: string; name: string; area: string } => entry !== null);
 
   return (
     <div className="stack">
@@ -90,15 +102,11 @@ export default async function RequestPage({
             These pharmacies were notified and can see your scan:
           </p>
           <div className="row">
-            {recipients.map((recipient) => {
-              const merchant = merchantById(recipient.merchantId);
-              if (!merchant) return null;
-              return (
-                <span className="badge" key={recipient.id}>
-                  {merchant.name} · {merchant.area}
-                </span>
-              );
-            })}
+            {recipientBadges.map((entry) => (
+              <span className="badge" key={entry.id}>
+                {entry.name} · {entry.area}
+              </span>
+            ))}
           </div>
           <div className="card-foot">
             <p className="small muted mb-0">

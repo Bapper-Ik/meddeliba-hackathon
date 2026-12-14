@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -104,7 +105,44 @@ export function resolveCredentials(): AwsCredentials | null {
     return creds;
   }
 
+  // Profiles created by `aws login` keep no static keys in ~/.aws/credentials;
+  // the CLI resolves them from its own session store. Borrow that when the
+  // local machine has the AWS CLI, since there is nothing else to read.
+  const exported = exportCredentialsViaCli();
+  if (exported) {
+    cache = { creds: exported, expiresAt: Date.now() + CACHE_MS };
+    return exported;
+  }
+
   return null;
+}
+
+/**
+ * `aws configure export-credentials` prints the resolved session for a profile.
+ * Used only when no static keys and no environment credentials exist, which is
+ * exactly the local `aws login` case.
+ */
+function exportCredentialsViaCli(): AwsCredentials | null {
+  try {
+    const raw = execFileSync(
+      "aws",
+      ["configure", "export-credentials", "--profile", profileName()],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 },
+    );
+    const parsed = JSON.parse(raw) as {
+      AccessKeyId?: string;
+      SecretAccessKey?: string;
+      SessionToken?: string;
+    };
+    if (!parsed.AccessKeyId || !parsed.SecretAccessKey) return null;
+    return {
+      accessKeyId: parsed.AccessKeyId,
+      secretAccessKey: parsed.SecretAccessKey,
+      sessionToken: parsed.SessionToken,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function sha256Hex(data: string): string {
@@ -139,6 +177,12 @@ export function signJsonRequest(params: {
   path: string;
   body: string;
   credentials: AwsCredentials;
+  /** DynamoDB speaks its own JSON dialect; Bedrock uses application/json. */
+  contentType?: string;
+  /** Protocol headers that must be signed, such as X-Amz-Target. */
+  extraHeaders?: Record<string, string>;
+  /** DynamoDB is a POST-only JSON API; everything here is POST. */
+  target?: string;
 }): SignedRequest {
   const { service, region, host, path, body, credentials } = params;
 
@@ -150,10 +194,13 @@ export function signJsonRequest(params: {
 
   const headers: Record<string, string> = {
     host,
-    "content-type": "application/json",
+    "content-type": params.contentType ?? "application/json",
     "x-amz-date": amzDate,
     "x-amz-content-sha256": payloadHash,
   };
+  for (const [key, value] of Object.entries(params.extraHeaders ?? {})) {
+    headers[key.toLowerCase()] = value;
+  }
   if (credentials.sessionToken) {
     headers["x-amz-security-token"] = credentials.sessionToken;
   }
@@ -207,6 +254,8 @@ export async function signedJsonPost(params: {
   url: string;
   path: string;
   payload: unknown;
+  contentType?: string;
+  extraHeaders?: Record<string, string>;
 }): Promise<unknown> {
   const credentials = resolveCredentials();
   if (!credentials) {
@@ -224,6 +273,8 @@ export async function signedJsonPost(params: {
     path: params.path,
     body,
     credentials,
+    contentType: params.contentType,
+    extraHeaders: params.extraHeaders,
   });
 
   const response = await fetch(params.url, {

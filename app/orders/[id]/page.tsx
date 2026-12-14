@@ -17,13 +17,13 @@ export default async function OrderPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const order = getOrder(id);
+  const order = await getOrder(id);
   if (!order) notFound();
 
-  const merchant = merchantById(order.merchantId);
-  const items = listOrderItems(order.id);
-  const events = listOrderEvents(order.id);
-  const prescription = getPrescription(order.prescriptionId);
+  const merchant = await merchantById(order.merchantId);
+  const items = await listOrderItems(order.id);
+  const events = await listOrderEvents(order.id);
+  const prescription = await getPrescription(order.prescriptionId);
 
   const currentStep = ORDER_STEPS.indexOf(order.status as (typeof ORDER_STEPS)[number]);
   const isDelivered = order.status === "delivered";

@@ -18,13 +18,17 @@ export default async function PharmacyDashboardPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const merchant = merchantBySlug(slug);
+  const merchant = await merchantBySlug(slug);
   if (!merchant) notFound();
 
-  const inbox = inboxForMerchant(merchant.id);
-  const stats = merchantStats(merchant.id);
-  const orders = listOrdersForMerchant(merchant.id);
-  const toPack = orders.filter((o) => o.status === "paid" || o.status === "packing");
+  const inbox = await inboxForMerchant(merchant.id);
+  const stats = await merchantStats(merchant.id);
+  const orders = await listOrdersForMerchant(merchant.id);
+  const toPack = await Promise.all(
+    orders
+      .filter((o) => o.status === "paid" || o.status === "packing")
+      .map(async (order) => ({ order, items: await listOrderItems(order.id) })),
+  );
 
   const openRequests = inbox.filter(
     (entry) => entry.request.status === "collecting" && !entry.hasOffer,
@@ -202,7 +206,7 @@ export default async function PharmacyDashboardPage({
         {toPack.length === 0 ? (
           <div className="empty">Nothing to pack right now.</div>
         ) : (
-          toPack.map((order) => (
+          toPack.map(({ order, items }) => (
             <article className="card" key={order.id}>
               <div className="card-head">
                 <div>
@@ -211,11 +215,11 @@ export default async function PharmacyDashboardPage({
                     {orderStatusLabel(order.status)} · paid {naira(order.totalNgn)}
                   </p>
                 </div>
-                <span className="badge info">{listOrderItems(order.id).length} items</span>
+                <span className="badge info">{items.length} items</span>
               </div>
 
               <ul className="small" style={{ margin: "0 0 12px", paddingLeft: 18 }}>
-                {listOrderItems(order.id).map((item) => (
+                {items.map((item) => (
                   <li key={item.id}>
                     {item.name}
                     {item.strength ? ` ${item.strength}` : ""} × {item.quantity} —{" "}

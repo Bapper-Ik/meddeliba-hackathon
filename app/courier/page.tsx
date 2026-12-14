@@ -13,9 +13,31 @@ import {
 // Reads live demo state on every request; prerendering would freeze it.
 export const dynamic = "force-dynamic";
 
-export default function CourierPage() {
-  const packages = listAvailablePackages();
-  const couriers = listCouriers().filter((c) => c.online);
+export default async function CourierPage() {
+  const packages = await listAvailablePackages();
+  const couriers = (await listCouriers()).filter((c) => c.online);
+
+  // Precompute each rider's active jobs: the per-row lookups are async now.
+  const jobsByCourier = (
+    await Promise.all(
+      couriers.map(async (courier) => {
+        const deliveries = (await deliveriesForCourier(courier.id)).filter(
+          (order) =>
+            order.status === "assigned" ||
+            order.status === "picked_up" ||
+            order.status === "delivering",
+        );
+        const jobs = await Promise.all(
+          deliveries.map(async (order) => ({
+            order,
+            merchant: await merchantById(order.merchantId),
+            delivery: await getDelivery(order.id),
+          })),
+        );
+        return { courier, jobs };
+      }),
+    )
+  ).filter((entry) => entry.jobs.length > 0);
 
   return (
     <div className="stack">
@@ -73,15 +95,7 @@ export default function CourierPage() {
         )}
       </section>
 
-      {couriers.map((courier) => {
-        const deliveries = deliveriesForCourier(courier.id).filter(
-          (order) =>
-            order.status === "assigned" ||
-            order.status === "picked_up" ||
-            order.status === "delivering",
-        );
-        if (deliveries.length === 0) return null;
-
+      {jobsByCourier.map(({ courier, jobs }) => {
         return (
           <section className="card" key={courier.id}>
             <h2 className="mt-0">
@@ -92,9 +106,7 @@ export default function CourierPage() {
               </span>
             </h2>
             <div className="stack">
-              {deliveries.map((order) => {
-                const merchant = merchantById(order.merchantId);
-                const delivery = getDelivery(order.id);
+              {jobs.map(({ order, merchant, delivery }) => {
                 return (
                   <div key={order.id} className="card tight" style={{ background: "var(--panel-2)" }}>
                     <div className="between">
