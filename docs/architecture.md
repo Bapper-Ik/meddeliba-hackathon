@@ -175,6 +175,7 @@ push notifications, multi-city logistics, in-app chat with the store.
 - [x] Amplify Hosting deployment (Gen 3 blocked by app quota; classic WEB_COMPUTE used)
 - [x] Public live URL
 - [x] DynamoDB persistence verified end to end against the live table
+- [x] Whole flow re-verified on the live URL, then demo rows cleaned
 - [x] Role-based access control, private scans, idempotent payment and claims
 - [x] Unit tests and CI (typecheck, lint, test, build)
 - [ ] Bedrock model access form submitted (sample mode until then)

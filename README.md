@@ -144,7 +144,7 @@ The full flow runs end to end, verified in a browser:
 - [x] Unit tests and CI (typecheck, lint, test, build)
 - [ ] Bedrock model access (see below)
 
-### Two things blocking "fully live"
+### Two limits worth knowing
 
 **1. Bedrock model access is not enabled on this project.** Invoking any model returns
 `ValidationException: Operation not allowed`, and the account reports
@@ -184,6 +184,12 @@ the app refuses to sign sessions without it rather than falling back to a shared
 | Scan bucket      | `meddeliba-scans-847169883901`, private, 30-day expiry on `scans/`    |
 
 Every resource is in `eu-north-1`, the project's assigned Region.
+
+Amplify's SSR compute does not hand the branch environment variables to the running server, so
+`next.config.ts` bakes `MEDDELIBA_SESSION_SECRET` and `MEDDELIBA_ACCESS_CODE` in at build time
+under separate names, and `lib/config.ts` prefers a real runtime value and falls back to the baked
+one. The build log prints `config: session secret set, access code set` without any values, and
+`/api/health` reports `present`/`missing` so a deployment can be checked without guessing.
 
 ### The DynamoDB table
 
